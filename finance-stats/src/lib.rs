@@ -139,8 +139,14 @@ fn data_put(key: &str, value: &str) -> bool {
 }
 
 fn data_get(key: &str) -> Option<String> {
+    data_get_into(key, &mut vec![0u8; 16 * 1024])
+}
+
+/// 读一行插件数据，写进调用方给的缓冲。缓冲由调用方持有：一次调用里读很多行时
+/// 共用一块就够——每行各自分配一块是这条路径最贵的一笔 fuel（分配并清零
+/// 16 KiB 一次就一万多 fuel，行数一多整轮就撞上钩子预算）。
+fn data_get_into(key: &str, buf: &mut [u8]) -> Option<String> {
     let (kp, kl) = write_str(key);
-    let mut buf = vec![0u8; 16 * 1024];
     let n = unsafe { host_data_get(kp, kl, buf.as_mut_ptr() as i32, buf.len() as i32) };
     if n <= 0 {
         return None;
@@ -258,7 +264,12 @@ fn default_threshold() -> i64 {
 
 impl Config {
     fn load() -> Config {
-        data_get("config")
+        Config::load_with(&mut vec![0u8; 16 * 1024])
+    }
+
+    /// 同 [`Config::load`]，但缓冲由调用方给（见 [`data_get_into`]）。
+    fn load_with(buf: &mut [u8]) -> Config {
+        data_get_into("config", buf)
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_else(|| Config {
                 target_currency: default_target(),
@@ -343,6 +354,11 @@ fn node_key(id: i64) -> String {
 
 fn load_node(id: i64) -> Option<NodeFin> {
     data_get(&node_key(id)).and_then(|s| serde_json::from_str(&s).ok())
+}
+
+/// 读一台机器的财务记录，缓冲由调用方给（见 [`data_get_into`]）。
+fn load_node_into(id: i64, buf: &mut [u8]) -> Option<NodeFin> {
+    data_get_into(&node_key(id), buf).and_then(|s| serde_json::from_str(&s).ok())
 }
 
 fn save_node(id: i64, n: &NodeFin) {
@@ -1283,6 +1299,189 @@ fn read_input(ptr: i32, len: i32) -> String {
 pub extern "C" fn on_tick() -> i32 {
     tick();
     0
+}
+
+/// 公开主题挂载点：向主题的通用槽位提供本插件的财务片段。
+///
+/// 入参是宿主给的上下文 `{"slot":"node.detail","nodes":[{"id":1,"name":"edge-1",...}]}`，
+/// 出参是 `{"nodes":{"<id>":[片段]}}`。片段只含通用形态：
+///
+/// - `node.detail`：`{"type":"facts","items":[{"label","value"}]}`——续费与到期；
+/// - `node.card`：`{"type":"badge","text","tone"}`——卡片角标。
+///
+/// 口径与面板页面一致（同一个 `is_free` 与同一份周期标签表），主题不需要也不
+/// 应当知道价格、周期这些业务概念。
+#[no_mangle]
+pub extern "C" fn render_theme_slot(ptr: i32, len: i32) -> i32 {
+    respond(&build_theme_slot(&read_input(ptr, len)))
+}
+
+/// 主题片段的上下文：宿主给的节点列表（只含公开面字段）。
+#[derive(Debug, Deserialize)]
+struct ThemeContext {
+    slot: String,
+    nodes: Vec<ThemeNode>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ThemeNode {
+    id: i64,
+    /// 节点名：宿主的上下文里带着，本插件不用（片段按节点 id 给），但读进来
+    /// 便于将来把名字写进文案。
+    #[serde(default)]
+    #[allow(dead_code)]
+    name: String,
+    /// 宿主 node 行的 created_at：机器身份的另一半。宿主会复用被删掉的节点
+    /// id，只按 id 认记录会把上一台机器的价格挂到新机器上——这一项就是比对
+    /// 身份的依据（None = 宿主没给，不比对）。
+    #[serde(default)]
+    created_at: Option<i64>,
+}
+
+/// 到期日的三种状态。「非法」单列：到期日存坏了与「没有到期日」是两件事，
+/// 前者写成「永不到期」是谎报——这台机器明明设了到期日。
+#[derive(Debug, Clone, Copy)]
+enum Expiry {
+    /// 没有到期日。
+    None,
+    /// 存了到期日，但解析不出来。
+    Invalid,
+    /// 到期日。
+    Date(NaiveDate),
+}
+
+fn expiry_of(n: &NodeFin) -> Expiry {
+    match n.expires_at.as_deref().map(str::trim) {
+        None | Some("") => Expiry::None,
+        Some(raw) => match raw.parse::<NaiveDate>() {
+            Ok(d) => Expiry::Date(d),
+            Err(_) => Expiry::Invalid,
+        },
+    }
+}
+
+/// 周期 → 展示标签。None = 认不出（历史数据里的拼写错误等），见
+/// [`unrecognised_cycles`]：认不出就是认不出，不回落成「一次性」——
+/// 那是一句插件自己在面板上都不肯说的话（认不出的机器根本没进年化成本）。
+fn cycle_label(cycle: &str) -> Option<&'static str> {
+    if cycle == ONCE {
+        return Some(ONCE_LABEL);
+    }
+    CYCLE_MONTHS
+        .iter()
+        .find(|(name, _, _)| *name == cycle)
+        .map(|(_, _, label)| *label)
+}
+
+/// 节点财务片段的通用文本。免费机器与价格列同源：周期标成 free 或价格为 0
+/// 都不算钱，文案写「免费」。
+///
+/// 认不出的周期不给周期标签，只给金额：「$10.00 / 一次性」会把按月付费的机器
+/// 说成一次性付费。
+fn renewal_line(n: &NodeFin) -> String {
+    if is_free(n) {
+        return FREE_LABEL.to_owned();
+    }
+    let amount = money(&n.currency, n.price);
+    match cycle_label(&n.billing_cycle) {
+        Some(label) => format!("{} / {}", amount, label),
+        None => amount,
+    }
+}
+
+/// 公开页的文案要能安全地进 HTML 文本：去掉控制符与尖括号，并限长。
+/// 宿主的白名单对这两样是**整块丢弃**——一处脏字符（比如币种里混进的尖括号）
+/// 会让同块里干净的那行也一起消失。
+fn plain_text(value: &str, max_chars: usize) -> String {
+    let cleaned: String = value
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '<' | '>'))
+        .collect();
+    cleaned.trim().chars().take(max_chars).collect()
+}
+
+/// 构建某个挂载点的片段。读不到自己的记录时返回空片段：主题页面照常显示，
+/// 只是没有这一项——不把「插件内部读失败」变成访客看得见的错误。
+fn build_theme_slot(input: &str) -> Value {
+    let ctx: ThemeContext = match serde_json::from_str(input) {
+        Ok(ctx) => ctx,
+        Err(_) => return json!({ "nodes": {} }),
+    };
+    let mut nodes: std::collections::BTreeMap<String, Vec<Value>> =
+        std::collections::BTreeMap::new();
+    let today = today();
+    // 提醒窗口与面板到期表同一来源（面板 kv → config 记录 → 默认 7 天）：同一个
+    // 「临近到期」概念只有一套阈值。
+    let window = Config::load_with(&mut vec![0u8; 16 * 1024]).threshold_days();
+    // 一块缓冲贯穿整轮读记录：宿主一次把所有可见节点塞进上下文，每节点各自分配
+    // 一块 16 KiB 缓冲是最贵的一笔 fuel，节点一多整轮就撞上钩子预算，宿主会把
+    // 整个插件的响应丢掉——所有节点一起失去角标。
+    let mut buf = vec![0u8; 16 * 1024];
+    for node in &ctx.nodes {
+        let Some(fin) = load_node_into(node.id, &mut buf) else {
+            continue;
+        };
+        // 记录的身份与宿主当前这台机器对不上：这条记录属于一台已被删掉的机器
+        // （宿主会复用 id），不能把它的价格挂到新机器上。
+        if let (Some(stored), Some(current)) = (fin.host_created_at, node.created_at) {
+            if stored != current {
+                continue;
+            }
+        }
+        let expiry = expiry_of(&fin);
+        let block = match ctx.slot.as_str() {
+            "node.detail" => {
+                let mut items = vec![json!({
+                    "label": "续费",
+                    "value": plain_text(&renewal_line(&fin), 120),
+                })];
+                // 到期日存坏了就不写这一行：写成「永不到期」是谎报，而宿主的
+                // 白名单不认第三种说法。
+                if let Expiry::Date(d) = expiry {
+                    items.push(json!({ "label": "到期", "value": d.to_string() }));
+                } else if let Expiry::None = expiry {
+                    items.push(json!({ "label": "到期", "value": "永不到期" }));
+                }
+                json!({ "type": "facts", "items": items })
+            }
+            "node.card" => {
+                let Some((text, tone)) = card_badge(expiry, today, window) else {
+                    continue;
+                };
+                json!({ "type": "badge", "text": plain_text(&text, 24), "tone": tone })
+            }
+            _ => continue,
+        };
+        nodes.entry(node.id.to_string()).or_default().push(block);
+    }
+    json!({ "nodes": nodes })
+}
+
+/// 卡片角标：剩余天数 + 语气档位。None = 不产出角标（到期日存坏了）。
+///
+/// 语气档位与面板的提醒窗口同一来源：已过期 = danger，窗口内 = warn，其余 =
+/// neutral。
+fn card_badge(expiry: Expiry, today: NaiveDate, window: i64) -> Option<(String, &'static str)> {
+    match expiry {
+        Expiry::None => Some(("永不到期".to_owned(), "neutral")),
+        Expiry::Invalid => None,
+        Expiry::Date(exp) => {
+            let days = (exp - today).num_days();
+            let tone = if days < 0 {
+                "danger"
+            } else if days <= window {
+                "warn"
+            } else {
+                "neutral"
+            };
+            let text = if days < 0 {
+                format!("已过期 {} 天", -days)
+            } else {
+                format!("{} 天后到期", days)
+            };
+            Some((text, tone))
+        }
+    }
 }
 
 /// 渲染面板页面。打开页面是唯一允许"顺手拉一次汇率"的入口（KTD3）。

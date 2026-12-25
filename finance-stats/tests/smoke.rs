@@ -38,13 +38,26 @@ fn build_wasm_uncached() -> Vec<u8> {
     let manifest_dir = env!("CARGO_MANIFEST_DIR");
     let target_dir = format!("{manifest_dir}/target/smoke");
     let out = Command::new("cargo")
-        .args(["build", "--release", "--target", "wasm32-unknown-unknown", "--target-dir", &target_dir])
+        .args([
+            "build",
+            "--release",
+            "--target",
+            "wasm32-unknown-unknown",
+            "--target-dir",
+            &target_dir,
+        ])
         .current_dir(manifest_dir)
         .output()
         .expect("cargo build 应能启动");
-    assert!(out.status.success(), "wasm 构建失败：\n{}", String::from_utf8_lossy(&out.stderr));
-    std::fs::read(format!("{target_dir}/wasm32-unknown-unknown/release/finance_stats.wasm"))
-        .expect("应产出 finance_stats.wasm")
+    assert!(
+        out.status.success(),
+        "wasm 构建失败：\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    std::fs::read(format!(
+        "{target_dir}/wasm32-unknown-unknown/release/finance_stats.wasm"
+    ))
+    .expect("应产出 finance_stats.wasm")
 }
 
 fn engine() -> Engine {
@@ -107,9 +120,13 @@ fn write_mem(caller: &mut Caller<'_, Host>, ptr: i32, bytes: &[u8]) -> bool {
         return false;
     };
     let start = ptr as usize;
-    let Some(end) = start.checked_add(bytes.len()) else { return false };
+    let Some(end) = start.checked_add(bytes.len()) else {
+        return false;
+    };
     let data = mem.data_mut(&mut *caller);
-    let Some(target) = data.get_mut(start..end) else { return false };
+    let Some(target) = data.get_mut(start..end) else {
+        return false;
+    };
     target.copy_from_slice(bytes);
     true
 }
@@ -121,10 +138,14 @@ fn instantiate(engine: &Engine, wasm: &[u8], host: Host) -> (Store<Host>, wasmti
     let mut linker: Linker<Host> = Linker::new(engine);
 
     linker
-        .func_wrap("host", "log", |mut caller: Caller<'_, Host>, level: i32, ptr: i32, len: i32| {
-            let text = read_text(&mut caller, ptr, len).unwrap_or_default();
-            caller.data().logs.lock().unwrap().push((level, text));
-        })
+        .func_wrap(
+            "host",
+            "log",
+            |mut caller: Caller<'_, Host>, level: i32, ptr: i32, len: i32| {
+                let text = read_text(&mut caller, ptr, len).unwrap_or_default();
+                caller.data().logs.lock().unwrap().push((level, text));
+            },
+        )
         .unwrap();
     linker.func_wrap("host", "now", || -> i64 { NOW }).unwrap();
 
@@ -134,11 +155,14 @@ fn instantiate(engine: &Engine, wasm: &[u8], host: Host) -> (Store<Host>, wasmti
             "host",
             "kv_get",
             |mut caller: Caller<'_, Host>, kp: i32, kl: i32, out_ptr: i32, out_cap: i32| -> i32 {
-                let Some(key) = read_text(&mut caller, kp, kl) else { return -1 };
+                let Some(key) = read_text(&mut caller, kp, kl) else {
+                    return -1;
+                };
                 let value = caller.data().kv.lock().unwrap().get(&key).cloned();
                 let Some(value) = value else { return 0 };
                 let n = value.len().min(out_cap.max(0) as usize);
-                if out_ptr > 0 && n > 0 && !write_mem(&mut caller, out_ptr, &value.as_bytes()[..n]) {
+                if out_ptr > 0 && n > 0 && !write_mem(&mut caller, out_ptr, &value.as_bytes()[..n])
+                {
                     return -1;
                 }
                 n as i32
@@ -147,18 +171,26 @@ fn instantiate(engine: &Engine, wasm: &[u8], host: Host) -> (Store<Host>, wasmti
         .unwrap();
 
     linker
-        .func_wrap("host", "resp_alloc", |mut caller: Caller<'_, Host>, cap: i32| -> i32 {
-            if cap <= 0 {
-                return -1;
-            }
-            let Some(func) = caller.get_export("__alloc").and_then(Extern::into_func) else { return -1 };
-            let Ok(typed) = func.typed::<(i32,), i32>(&caller) else { return -1 };
-            let ptr = typed.call(&mut caller, (cap,)).unwrap_or(-1);
-            if ptr > 0 {
-                *caller.data().resp.lock().unwrap() = (ptr, cap);
-            }
-            ptr
-        })
+        .func_wrap(
+            "host",
+            "resp_alloc",
+            |mut caller: Caller<'_, Host>, cap: i32| -> i32 {
+                if cap <= 0 {
+                    return -1;
+                }
+                let Some(func) = caller.get_export("__alloc").and_then(Extern::into_func) else {
+                    return -1;
+                };
+                let Ok(typed) = func.typed::<(i32,), i32>(&caller) else {
+                    return -1;
+                };
+                let ptr = typed.call(&mut caller, (cap,)).unwrap_or(-1);
+                if ptr > 0 {
+                    *caller.data().resp.lock().unwrap() = (ptr, cap);
+                }
+                ptr
+            },
+        )
         .unwrap();
 
     // http_get：把桩应答写回 resp 缓冲；http_body 为 None 时返回 -4（网络失败）。
@@ -166,8 +198,15 @@ fn instantiate(engine: &Engine, wasm: &[u8], host: Host) -> (Store<Host>, wasmti
         .func_wrap(
             "host",
             "http_get",
-            |mut caller: Caller<'_, Host>, url_ptr: i32, url_len: i32, resp_ptr: i32, resp_cap: i32| -> i32 {
-                let Some(url) = read_text(&mut caller, url_ptr, url_len) else { return -1 };
+            |mut caller: Caller<'_, Host>,
+             url_ptr: i32,
+             url_len: i32,
+             resp_ptr: i32,
+             resp_cap: i32|
+             -> i32 {
+                let Some(url) = read_text(&mut caller, url_ptr, url_len) else {
+                    return -1;
+                };
                 *caller.data().http_calls.lock().unwrap() += 1;
                 if !url.starts_with("https://") {
                     return -2;
@@ -181,7 +220,8 @@ fn instantiate(engine: &Engine, wasm: &[u8], host: Host) -> (Store<Host>, wasmti
                 let body = caller.data().http_body.lock().unwrap().clone();
                 let Some(body) = body else { return -4 };
                 let n = body.len().min(resp_cap.max(0) as usize);
-                if resp_ptr > 0 && n > 0 && !write_mem(&mut caller, resp_ptr, &body.as_bytes()[..n]) {
+                if resp_ptr > 0 && n > 0 && !write_mem(&mut caller, resp_ptr, &body.as_bytes()[..n])
+                {
                     return -1;
                 }
                 n as i32
@@ -193,12 +233,15 @@ fn instantiate(engine: &Engine, wasm: &[u8], host: Host) -> (Store<Host>, wasmti
     // 一个稳定值（同一 id 每次相同），需要模拟「id 被复用给另一台机器」的用例
     // 用 `set_created_at` 覆盖它。
     linker
-        .func_wrap("host", "nodes_query", |mut caller: Caller<'_, Host>, out_ptr: i32, out_cap: i32| -> i32 {
-            if let Some(code) = *caller.data().nodes_error.lock().unwrap() {
-                return code;
-            }
-            let overrides = caller.data().created_at.lock().unwrap().clone();
-            let arr: Vec<serde_json::Value> = caller
+        .func_wrap(
+            "host",
+            "nodes_query",
+            |mut caller: Caller<'_, Host>, out_ptr: i32, out_cap: i32| -> i32 {
+                if let Some(code) = *caller.data().nodes_error.lock().unwrap() {
+                    return code;
+                }
+                let overrides = caller.data().created_at.lock().unwrap().clone();
+                let arr: Vec<serde_json::Value> = caller
                 .data()
                 .nodes
                 .lock()
@@ -213,18 +256,19 @@ fn instantiate(engine: &Engine, wasm: &[u8], host: Host) -> (Store<Host>, wasmti
                     })
                 })
                 .collect();
-            let bytes = serde_json::to_vec(&arr).unwrap();
-            // 与真宿主一致：放不下报 -6，不截断（截断的 JSON 在插件侧会让
-            // 查询"成功"却拿到空列表，进而误删记录）。
-            if bytes.len() > out_cap.max(0) as usize {
-                return -6;
-            }
-            let n = bytes.len();
-            if out_ptr > 0 && n > 0 && !write_mem(&mut caller, out_ptr, &bytes[..n]) {
-                return -1;
-            }
-            n as i32
-        })
+                let bytes = serde_json::to_vec(&arr).unwrap();
+                // 与真宿主一致：放不下报 -6，不截断（截断的 JSON 在插件侧会让
+                // 查询"成功"却拿到空列表，进而误删记录）。
+                if bytes.len() > out_cap.max(0) as usize {
+                    return -6;
+                }
+                let n = bytes.len();
+                if out_ptr > 0 && n > 0 && !write_mem(&mut caller, out_ptr, &bytes[..n]) {
+                    return -1;
+                }
+                n as i32
+            },
+        )
         .unwrap();
 
     linker
@@ -232,8 +276,12 @@ fn instantiate(engine: &Engine, wasm: &[u8], host: Host) -> (Store<Host>, wasmti
             "host",
             "emit_event",
             |mut caller: Caller<'_, Host>, np: i32, nl: i32, pp: i32, pl: i32| -> i32 {
-                let Some(name) = read_text(&mut caller, np, nl) else { return -1 };
-                let Some(payload) = read_text(&mut caller, pp, pl) else { return -1 };
+                let Some(name) = read_text(&mut caller, np, nl) else {
+                    return -1;
+                };
+                let Some(payload) = read_text(&mut caller, pp, pl) else {
+                    return -1;
+                };
                 caller.data().emitted.lock().unwrap().push((name, payload));
                 0
             },
@@ -245,8 +293,12 @@ fn instantiate(engine: &Engine, wasm: &[u8], host: Host) -> (Store<Host>, wasmti
             "host",
             "data_put",
             |mut caller: Caller<'_, Host>, kp: i32, kl: i32, vp: i32, vl: i32| -> i32 {
-                let Some(key) = read_text(&mut caller, kp, kl) else { return -1 };
-                let Some(val) = read_text(&mut caller, vp, vl) else { return -1 };
+                let Some(key) = read_text(&mut caller, kp, kl) else {
+                    return -1;
+                };
+                let Some(val) = read_text(&mut caller, vp, vl) else {
+                    return -1;
+                };
                 caller.data().data.lock().unwrap().insert(key, val);
                 0
             },
@@ -258,11 +310,14 @@ fn instantiate(engine: &Engine, wasm: &[u8], host: Host) -> (Store<Host>, wasmti
             "host",
             "data_get",
             |mut caller: Caller<'_, Host>, kp: i32, kl: i32, out_ptr: i32, out_cap: i32| -> i32 {
-                let Some(key) = read_text(&mut caller, kp, kl) else { return -1 };
+                let Some(key) = read_text(&mut caller, kp, kl) else {
+                    return -1;
+                };
                 let value = caller.data().data.lock().unwrap().get(&key).cloned();
                 let Some(value) = value else { return 0 };
                 let n = value.len().min(out_cap.max(0) as usize);
-                if out_ptr > 0 && n > 0 && !write_mem(&mut caller, out_ptr, &value.as_bytes()[..n]) {
+                if out_ptr > 0 && n > 0 && !write_mem(&mut caller, out_ptr, &value.as_bytes()[..n])
+                {
                     return -1;
                 }
                 n as i32
@@ -271,11 +326,17 @@ fn instantiate(engine: &Engine, wasm: &[u8], host: Host) -> (Store<Host>, wasmti
         .unwrap();
 
     linker
-        .func_wrap("host", "data_delete", |mut caller: Caller<'_, Host>, kp: i32, kl: i32| -> i32 {
-            let Some(key) = read_text(&mut caller, kp, kl) else { return -1 };
-            caller.data().data.lock().unwrap().remove(&key);
-            0
-        })
+        .func_wrap(
+            "host",
+            "data_delete",
+            |mut caller: Caller<'_, Host>, kp: i32, kl: i32| -> i32 {
+                let Some(key) = read_text(&mut caller, kp, kl) else {
+                    return -1;
+                };
+                caller.data().data.lock().unwrap().remove(&key);
+                0
+            },
+        )
         .unwrap();
 
     linker
@@ -286,7 +347,9 @@ fn instantiate(engine: &Engine, wasm: &[u8], host: Host) -> (Store<Host>, wasmti
                 if let Some(code) = *caller.data().data_error.lock().unwrap() {
                     return code;
                 }
-                let Some(prefix) = read_text(&mut caller, pp, pl) else { return -1 };
+                let Some(prefix) = read_text(&mut caller, pp, pl) else {
+                    return -1;
+                };
                 let mut rows: Vec<serde_json::Value> = caller
                     .data()
                     .data
@@ -313,31 +376,51 @@ fn instantiate(engine: &Engine, wasm: &[u8], host: Host) -> (Store<Host>, wasmti
         )
         .unwrap();
 
-    let instance = linker.instantiate(&mut store, &module).expect("应满足导出契约并实例化");
+    let instance = linker
+        .instantiate(&mut store, &module)
+        .expect("应满足导出契约并实例化");
     (store, instance)
 }
 
 /// 调一个无参导出（on_tick）。
 fn call_unit(store: &mut Store<Host>, instance: &wasmtime::Instance, name: &str) -> i32 {
-    let f = instance.get_typed_func::<(), i32>(&mut *store, name).unwrap();
+    let f = instance
+        .get_typed_func::<(), i32>(&mut *store, name)
+        .unwrap();
     f.call(&mut *store, ()).unwrap()
 }
 
 /// 把 `input` 经 __alloc 写进插件内存，调一个 (ptr,len)->i32 导出，返回它的原始
 /// 返回码。
-fn call_export(store: &mut Store<Host>, instance: &wasmtime::Instance, name: &str, input: &str) -> i32 {
-    let alloc = instance.get_typed_func::<(i32,), i32>(&mut *store, "__alloc").unwrap();
-    let f = instance.get_typed_func::<(i32, i32), i32>(&mut *store, name).unwrap();
+fn call_export(
+    store: &mut Store<Host>,
+    instance: &wasmtime::Instance,
+    name: &str,
+    input: &str,
+) -> i32 {
+    let alloc = instance
+        .get_typed_func::<(i32,), i32>(&mut *store, "__alloc")
+        .unwrap();
+    let f = instance
+        .get_typed_func::<(i32, i32), i32>(&mut *store, name)
+        .unwrap();
     let mem: Memory = instance.get_memory(&mut *store, "memory").unwrap();
     let bytes = input.as_bytes();
-    let ptr = alloc.call(&mut *store, (bytes.len().max(1) as i32,)).unwrap();
+    let ptr = alloc
+        .call(&mut *store, (bytes.len().max(1) as i32,))
+        .unwrap();
     mem.data_mut(&mut *store)[ptr as usize..ptr as usize + bytes.len()].copy_from_slice(bytes);
     f.call(&mut *store, (ptr, bytes.len() as i32)).unwrap()
 }
 
 /// 调一个 (ptr,len)->i32 导出（render_page / on_action），返回写回 resp 缓冲的
 /// JSON 文本。
-fn call_json(store: &mut Store<Host>, instance: &wasmtime::Instance, name: &str, input: &str) -> String {
+fn call_json(
+    store: &mut Store<Host>,
+    instance: &wasmtime::Instance,
+    name: &str,
+    input: &str,
+) -> String {
     let n = call_export(store, instance, name, input);
     assert!(n >= 0, "{name} 返回错误码 {n}");
     // 响应写在插件最近一次 resp_alloc 记下的缓冲里（与生产宿主同约定）。
@@ -353,7 +436,10 @@ fn call_json(store: &mut Store<Host>, instance: &wasmtime::Instance, name: &str,
 fn tick(store: &mut Store<Host>, instance: &wasmtime::Instance) -> Vec<String> {
     let before = store.data().emitted.lock().unwrap().len();
     call_unit(store, instance, "on_tick");
-    store.data().emitted.lock().unwrap()[before..].iter().map(|(n, _)| n.clone()).collect()
+    store.data().emitted.lock().unwrap()[before..]
+        .iter()
+        .map(|(n, _)| n.clone())
+        .collect()
 }
 
 fn fx_json(base: &str) -> String {
@@ -364,7 +450,10 @@ fn fx_json(base: &str) -> String {
 
 /// 与插件 `fmt_ts` 同格式的时间文案。
 fn ts(secs: i64) -> String {
-    DateTime::from_timestamp(secs, 0).unwrap().format("%Y-%m-%d %H:%M UTC").to_string()
+    DateTime::from_timestamp(secs, 0)
+        .unwrap()
+        .format("%Y-%m-%d %H:%M UTC")
+        .to_string()
 }
 
 /// 直接塞进 plugin_data 的汇率缓存记录（`fx_json` 是 http 应答体，字段不同）。
@@ -400,28 +489,51 @@ fn notice_texts(page: &serde_json::Value) -> Vec<String> {
 
 /// 造一个 seed 插件数据记录的辅助：直接往桩宿主的数据表里塞。
 fn seed(store: &Store<Host>, key: &str, value: &str) {
-    store.data().data.lock().unwrap().insert(key.to_owned(), value.to_owned());
+    store
+        .data()
+        .data
+        .lock()
+        .unwrap()
+        .insert(key.to_owned(), value.to_owned());
 }
 
 /// 往面板 kv（「渠道配置」弹窗）里塞一个值——与 `seed` 是两张不同的表。
 fn seed_kv(store: &Store<Host>, key: &str, value: &str) {
-    store.data().kv.lock().unwrap().insert(key.to_owned(), value.to_owned());
+    store
+        .data()
+        .kv
+        .lock()
+        .unwrap()
+        .insert(key.to_owned(), value.to_owned());
 }
 
 /// 覆盖某个 id 的 `created_at`——模拟「该 id 已被复用给另一台机器」。
 fn set_created_at(store: &Store<Host>, id: i64, created_at: i64) {
-    store.data().created_at.lock().unwrap().insert(id, created_at);
+    store
+        .data()
+        .created_at
+        .lock()
+        .unwrap()
+        .insert(id, created_at);
 }
 
 /// 声明宿主那边的节点表：对账要求插件里的记录与宿主节点一一对应，
 /// 宿主没有的 id 会被当成「节点已删除」清掉，所以塞节点记录的用例都要先声明。
 fn declare_host_nodes(host: &Host, nodes: &[(i64, &str)]) {
-    host.nodes.lock().unwrap().extend(nodes.iter().map(|(id, name)| (*id, (*name).to_owned(), false)));
+    host.nodes.lock().unwrap().extend(
+        nodes
+            .iter()
+            .map(|(id, name)| (*id, (*name).to_owned(), false)),
+    );
 }
 
 /// 把一条事件 JSON 派给插件的 `on_event`（它不写 resp 缓冲，返回值恒为 0）。
 fn dispatch_event(store: &mut Store<Host>, instance: &wasmtime::Instance, json: &str) {
-    assert_eq!(call_export(store, instance, "on_event", json), 0, "on_event 应返回 0");
+    assert_eq!(
+        call_export(store, instance, "on_event", json),
+        0,
+        "on_event 应返回 0"
+    );
 }
 
 /// 宿主发的 `node_added` 事件载荷（字段名与宿主 `Event::NodeAdded` 的序列化一致）。
@@ -435,7 +547,13 @@ fn node_deleted_event(id: i64, created_at: i64) -> String {
     serde_json::json!({"type": "node_deleted", "node_id": id, "created_at": created_at}).to_string()
 }
 
-fn node_record(name: &str, price: f64, currency: &str, cycle: &str, expires: Option<&str>) -> String {
+fn node_record(
+    name: &str,
+    price: f64,
+    currency: &str,
+    cycle: &str,
+    expires: Option<&str>,
+) -> String {
     serde_json::json!({
         "name": name, "price": price, "currency": currency,
         "billing_cycle": cycle, "expires_at": expires, "purchased_at": null,
@@ -460,7 +578,12 @@ fn node_record_owned(
 
 /// 页面里的 form 块。
 fn form_block(page: &serde_json::Value) -> &serde_json::Value {
-    page["blocks"].as_array().unwrap().iter().find(|b| b["type"] == "form").expect("页面应有 form 块")
+    page["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["type"] == "form")
+        .expect("页面应有 form 块")
 }
 
 /// 按字段名取一条字段声明。
@@ -493,7 +616,9 @@ fn stat_value<'a>(page: &'a serde_json::Value, label: &str) -> &'a str {
         .iter()
         .find(|it| it["label"] == label)
         .unwrap_or_else(|| panic!("统计块应有「{label}」这一格：{stats}"));
-    item["value"].as_str().unwrap_or_else(|| panic!("「{label}」应是数值格：{item}"))
+    item["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("「{label}」应是数值格：{item}"))
 }
 
 /// 统计格里的金额数字：值形如「¥123.45」（符号由插件拼好），取数字部分。
@@ -502,7 +627,9 @@ fn stat_amount(page: &serde_json::Value, label: &str) -> f64 {
     let start = text
         .find(|c: char| c.is_ascii_digit() || c == '-')
         .unwrap_or_else(|| panic!("「{label}」的值应含数字：{text}"));
-    text[start..].parse::<f64>().unwrap_or_else(|e| panic!("「{label}」的金额解析失败（{text}）：{e}"))
+    text[start..]
+        .parse::<f64>()
+        .unwrap_or_else(|e| panic!("「{label}」的金额解析失败（{text}）：{e}"))
 }
 
 /// stat 块第一格里的下拉控件（展示币种）。
@@ -518,8 +645,12 @@ fn option_pairs(options: &serde_json::Value) -> Vec<(&str, &str)> {
         .iter()
         .map(|o| {
             (
-                o["value"].as_str().unwrap_or_else(|| panic!("选项应带 value：{o}")),
-                o["label"].as_str().unwrap_or_else(|| panic!("选项应带 label：{o}")),
+                o["value"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("选项应带 value：{o}")),
+                o["label"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("选项应带 label：{o}")),
             )
         })
         .collect()
@@ -527,10 +658,15 @@ fn option_pairs(options: &serde_json::Value) -> Vec<(&str, &str)> {
 
 /// (kind, text)，响应没带 toast 时 panic。
 fn toast_of(resp: &serde_json::Value) -> (String, String) {
-    let toast = resp.get("toast").unwrap_or_else(|| panic!("响应应带 toast：{resp}"));
+    let toast = resp
+        .get("toast")
+        .unwrap_or_else(|| panic!("响应应带 toast：{resp}"));
     (
         toast["kind"].as_str().unwrap_or_default().to_owned(),
-        toast["text"].as_str().unwrap_or_else(|| panic!("toast 应带文案：{toast}")).to_owned(),
+        toast["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("toast 应带文案：{toast}"))
+            .to_owned(),
     )
 }
 
@@ -544,7 +680,10 @@ fn tick_reconciles_nodes_without_overwriting_edits() {
     let engine = engine();
     let wasm = build_wasm();
     let host = Host::default();
-    host.nodes.lock().unwrap().extend([(1, "edge-1".into(), true), (2, "edge-2".into(), false)]);
+    host.nodes
+        .lock()
+        .unwrap()
+        .extend([(1, "edge-1".into(), true), (2, "edge-2".into(), false)]);
     host.http_body.lock().unwrap().replace(fx_json("CNY"));
     let (mut store, instance) = instantiate(&engine, &wasm, host);
 
@@ -555,14 +694,31 @@ fn tick_reconciles_nodes_without_overwriting_edits() {
     assert!(data.contains_key("fx"), "汇率缓存已写");
     // 建的是空白记录：价格 0、周期默认年付，并带上宿主身份。
     let created: serde_json::Value = serde_json::from_str(&data["node:1"]).unwrap();
-    assert_eq!(created["price"], 0.0, "对账建出的记录价格从 0 起：{created}");
-    assert_eq!(created["billing_cycle"], "yearly", "默认周期是年付：{created}");
-    assert_eq!(created["host_created_at"], DEFAULT_CREATED_AT + 1, "记录要带上宿主身份：{created}");
+    assert_eq!(
+        created["price"], 0.0,
+        "对账建出的记录价格从 0 起：{created}"
+    );
+    assert_eq!(
+        created["billing_cycle"], "yearly",
+        "默认周期是年付：{created}"
+    );
+    assert_eq!(
+        created["host_created_at"],
+        DEFAULT_CREATED_AT + 1,
+        "记录要带上宿主身份：{created}"
+    );
 
     // 手工改一条，再 tick 不应被覆盖。
-    seed(&store, "node:1", &node_record("edge-1", 42.0, "USD", "monthly", None));
+    seed(
+        &store,
+        "node:1",
+        &node_record("edge-1", 42.0, "USD", "monthly", None),
+    );
     tick(&mut store, &instance);
-    assert!(store.data().data.lock().unwrap()["node:1"].contains("42"), "对账不覆盖已有记录");
+    assert!(
+        store.data().data.lock().unwrap()["node:1"].contains("42"),
+        "对账不覆盖已有记录"
+    );
 }
 
 /// 启用后新加的节点：下一轮 tick 要补建财务记录，页面也要列出它，
@@ -577,20 +733,35 @@ fn nodes_added_after_first_sync_get_records_and_show_on_page() {
     let (mut store, instance) = instantiate(&engine, &wasm, host);
 
     tick(&mut store, &instance); // 首轮：建出 node:1
-    seed(&store, "node:1", &node_record("edge-1", 42.0, "USD", "monthly", None));
+    seed(
+        &store,
+        "node:1",
+        &node_record("edge-1", 42.0, "USD", "monthly", None),
+    );
 
     // hub 上新增一台机器
-    store.data().nodes.lock().unwrap().push((2, "edge-2".into(), false));
+    store
+        .data()
+        .nodes
+        .lock()
+        .unwrap()
+        .push((2, "edge-2".into(), false));
 
     tick(&mut store, &instance);
     let data = store.data().data.lock().unwrap().clone();
-    assert!(data.contains_key("node:2"), "新增节点应补建财务记录：{data:?}");
+    assert!(
+        data.contains_key("node:2"),
+        "新增节点应补建财务记录：{data:?}"
+    );
     assert!(data["node:1"].contains("42"), "已有记录不能被对账覆盖");
 
     let page: serde_json::Value =
         serde_json::from_str(&call_json(&mut store, &instance, "render_page", "")).unwrap();
     let rows = form_block(&page)["rows"].as_array().unwrap();
-    assert!(rows.iter().any(|r| r["id"] == 2), "新增节点应出现在编辑表：{rows:?}");
+    assert!(
+        rows.iter().any(|r| r["id"] == 2),
+        "新增节点应出现在编辑表：{rows:?}"
+    );
 }
 
 /// Covers AE4：到期已过但在线的节点，日期向后滚动、不发事件。
@@ -604,8 +775,16 @@ fn overdue_online_node_rolls_forward() {
     let (mut store, instance) = instantiate(&engine, &wasm, host);
 
     let past = (today() - chrono::Duration::days(1)).to_string();
-    seed(&store, "node:1", &node_record("edge-1", 10.0, "USD", "monthly", Some(&past)));
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
+    seed(
+        &store,
+        "node:1",
+        &node_record("edge-1", 10.0, "USD", "monthly", Some(&past)),
+    );
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
 
     let emitted = tick(&mut store, &instance);
     assert!(emitted.is_empty(), "滚动的节点不发提醒");
@@ -624,8 +803,16 @@ fn threshold_node_emits_event() {
     let (mut store, instance) = instantiate(&engine, &wasm, host);
 
     let soon = (today() + chrono::Duration::days(7)).to_string();
-    seed(&store, "node:7", &node_record("edge-7", 10.0, "USD", "monthly", Some(&soon)));
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
+    seed(
+        &store,
+        "node:7",
+        &node_record("edge-7", 10.0, "USD", "monthly", Some(&soon)),
+    );
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
 
     tick(&mut store, &instance);
     let events = store.data().emitted.lock().unwrap().clone();
@@ -649,24 +836,49 @@ fn window_notifies_daily_without_repeating_within_a_day() {
     let (mut store, instance) = instantiate(&engine, &wasm, host);
 
     let soon = (today() + chrono::Duration::days(3)).to_string();
-    seed(&store, "node:7", &node_record("edge-7", 10.0, "USD", "monthly", Some(&soon)));
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
+    seed(
+        &store,
+        "node:7",
+        &node_record("edge-7", 10.0, "USD", "monthly", Some(&soon)),
+    );
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
 
-    assert_eq!(tick(&mut store, &instance), vec!["plugin_expiry_soon"], "进窗口先发一条");
+    assert_eq!(
+        tick(&mut store, &instance),
+        vec!["plugin_expiry_soon"],
+        "进窗口先发一条"
+    );
     // 同一个小时里再来两拍：days_left 没变，一条都不该多发。
-    assert!(tick(&mut store, &instance).is_empty(), "同一天内不该重复提醒");
-    assert!(tick(&mut store, &instance).is_empty(), "同一天内不该重复提醒");
+    assert!(
+        tick(&mut store, &instance).is_empty(),
+        "同一天内不该重复提醒"
+    );
+    assert!(
+        tick(&mut store, &instance).is_empty(),
+        "同一天内不该重复提醒"
+    );
 
     // 第二天：桩宿主的时钟固定，用「把到期日提前一天」等价表达时间前进一天
     // （days_left 3 → 2）。记录整条改掉会把被测的 last_notified 一起抹掉，
     // 所以读出来只改到期日再写回。
     let mut rec: serde_json::Value =
         serde_json::from_str(&store.data().data.lock().unwrap()["node:7"]).unwrap();
-    assert!(rec.get("last_notified").is_some_and(|v| !v.is_null()), "提醒后应记下当天已发：{rec}");
+    assert!(
+        rec.get("last_notified").is_some_and(|v| !v.is_null()),
+        "提醒后应记下当天已发：{rec}"
+    );
     rec["expires_at"] = serde_json::json!((today() + chrono::Duration::days(2)).to_string());
     seed(&store, "node:7", &rec.to_string());
 
-    assert_eq!(tick(&mut store, &instance), vec!["plugin_expiry_soon"], "跨天应再提醒一条");
+    assert_eq!(
+        tick(&mut store, &instance),
+        vec!["plugin_expiry_soon"],
+        "跨天应再提醒一条"
+    );
 }
 
 /// 窗口外不提醒——不会提前几十天就开始打扰。
@@ -680,10 +892,21 @@ fn outside_window_is_silent() {
     let (mut store, instance) = instantiate(&engine, &wasm, host);
 
     let later = (today() + chrono::Duration::days(30)).to_string();
-    seed(&store, "node:7", &node_record("edge-7", 10.0, "USD", "monthly", Some(&later)));
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
+    seed(
+        &store,
+        "node:7",
+        &node_record("edge-7", 10.0, "USD", "monthly", Some(&later)),
+    );
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
 
-    assert!(tick(&mut store, &instance).is_empty(), "30 天后到期，7 天窗口外不发");
+    assert!(
+        tick(&mut store, &instance).is_empty(),
+        "30 天后到期，7 天窗口外不发"
+    );
 }
 
 /// 面板 kv 里的 `threshold_days` 覆盖 config 记录里的值：提醒窗口按 kv 走。
@@ -697,13 +920,25 @@ fn kv_threshold_overrides_config_record() {
     let (mut store, instance) = instantiate(&engine, &wasm, host);
 
     let soon = (today() + chrono::Duration::days(3)).to_string();
-    seed(&store, "node:7", &node_record("edge-7", 10.0, "USD", "monthly", Some(&soon)));
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
+    seed(
+        &store,
+        "node:7",
+        &node_record("edge-7", 10.0, "USD", "monthly", Some(&soon)),
+    );
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
     seed_kv(&store, "threshold_days", "3");
 
     tick(&mut store, &instance);
     let events = store.data().emitted.lock().unwrap().clone();
-    assert_eq!(events.len(), 1, "应落在 kv 的 3 天窗口，而不是 config 的 7 天：{events:?}");
+    assert_eq!(
+        events.len(),
+        1,
+        "应落在 kv 的 3 天窗口，而不是 config 的 7 天：{events:?}"
+    );
     let payload: serde_json::Value = serde_json::from_str(&events[0].1).unwrap();
     assert_eq!(payload["days_left"], 3);
     assert_eq!(payload["threshold_days"], 3);
@@ -722,13 +957,25 @@ fn invalid_kv_threshold_falls_back_to_config_record() {
     let (mut store, instance) = instantiate(&engine, &wasm, host);
 
     let soon = (today() + chrono::Duration::days(7)).to_string();
-    seed(&store, "node:7", &node_record("edge-7", 10.0, "USD", "monthly", Some(&soon)));
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
+    seed(
+        &store,
+        "node:7",
+        &node_record("edge-7", 10.0, "USD", "monthly", Some(&soon)),
+    );
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
     seed_kv(&store, "threshold_days", "0");
 
     tick(&mut store, &instance);
     let events = store.data().emitted.lock().unwrap().clone();
-    assert_eq!(events.len(), 1, "0 不是有效阈值，应回退 config 的 7：{events:?}");
+    assert_eq!(
+        events.len(),
+        1,
+        "0 不是有效阈值，应回退 config 的 7：{events:?}"
+    );
     let payload: serde_json::Value = serde_json::from_str(&events[0].1).unwrap();
     assert_eq!(payload["threshold_days"], 7);
 }
@@ -742,12 +989,19 @@ fn page_warns_when_fx_unavailable() {
     let host = Host::default();
     // http_body 保持 None：拉取失败。 // 拉取失败
     let (mut store, instance) = instantiate(&engine, &wasm, host);
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
 
     call_unit(&mut store, &instance, "on_tick"); // 尝试拉，失败
     let page = call_json(&mut store, &instance, "render_page", "{}");
     assert!(page.contains("汇率不可用"), "页面应提示汇率不可用：{page}");
-    assert!(page.contains("尚未成功拉取过汇率"), "页面应说明从未成功拉取过：{page}");
+    assert!(
+        page.contains("尚未成功拉取过汇率"),
+        "页面应说明从未成功拉取过：{page}"
+    );
     // 统计格里的金额印「—」（没有汇率就没有数），但展示币种的下拉照常给——
     // 否则没缓存的部署连币种都换不了。
     let parsed: serde_json::Value = serde_json::from_str(&page).unwrap();
@@ -765,8 +1019,16 @@ fn render_page_fetches_fx_when_cache_missing() {
     host.http_body.lock().unwrap().replace(fx_json("CNY"));
     declare_host_nodes(&host, &[(1, "paid")]);
     let (mut store, instance) = instantiate(&engine, &wasm, host);
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
-    seed(&store, "node:1", &node_record("paid", 10.0, "USD", "monthly", None));
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
+    seed(
+        &store,
+        "node:1",
+        &node_record("paid", 10.0, "USD", "monthly", None),
+    );
 
     let page: serde_json::Value =
         serde_json::from_str(&call_json(&mut store, &instance, "render_page", "{}")).unwrap();
@@ -774,11 +1036,17 @@ fn render_page_fetches_fx_when_cache_missing() {
     assert_eq!(http_calls(&store), 1, "首屏应恰好拉一次汇率");
     let notices = notice_texts(&page);
     assert!(
-        notices.iter().any(|t| t.contains(&format!("汇率基准 CNY，更新时间 {}", ts(NOW)))),
+        notices
+            .iter()
+            .any(|t| t.contains(&format!("汇率基准 CNY，更新时间 {}", ts(NOW)))),
         "页面应显示刷新后的汇率时间：{notices:?}"
     );
     assert!(
-        page["blocks"].as_array().unwrap().iter().any(|b| b["type"] == "stat"),
+        page["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["type"] == "stat"),
         "拉到汇率后应有统计块：{page}"
     );
     let data = store.data().data.lock().unwrap().clone();
@@ -794,15 +1062,25 @@ fn render_page_warns_with_failure_reason_when_fetch_fails() {
     let wasm = build_wasm();
     let host = Host::default(); // http_body 保持 None → 桩宿主返回 -4
     let (mut store, instance) = instantiate(&engine, &wasm, host);
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
 
     let page: serde_json::Value =
         serde_json::from_str(&call_json(&mut store, &instance, "render_page", "{}")).unwrap();
 
     assert_eq!(http_calls(&store), 1, "首屏应尝试过一次");
     let text = &notice_texts(&page)[0];
-    assert!(text.contains("尚未成功拉取过汇率"), "应区分「从未成功拉取过」：{text}");
-    assert!(text.contains("网络请求失败或超时"), "应带上可读的失败原因：{text}");
+    assert!(
+        text.contains("尚未成功拉取过汇率"),
+        "应区分「从未成功拉取过」：{text}"
+    );
+    assert!(
+        text.contains("网络请求失败或超时"),
+        "应带上可读的失败原因：{text}"
+    );
     assert!(text.contains(&ts(NOW)), "应带上尝试时间：{text}");
     let data = store.data().data.lock().unwrap().clone();
     assert!(!data.contains_key("fx"), "失败的拉取不写缓存");
@@ -816,7 +1094,11 @@ fn render_page_does_not_fetch_when_cache_present() {
     let wasm = build_wasm();
     let host = Host::default(); // 拉的话会失败：计数为 0 才说明根本没试
     let (mut store, instance) = instantiate(&engine, &wasm, host);
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
     seed(&store, "fx", &fx_record("CNY", NOW - 86_400));
 
     let page: serde_json::Value =
@@ -837,9 +1119,17 @@ fn cached_page_appends_last_refresh_failure() {
     let wasm = build_wasm();
     let host = Host::default();
     let (mut store, instance) = instantiate(&engine, &wasm, host);
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
     seed(&store, "fx", &fx_record("CNY", NOW - 7_200));
-    seed(&store, "fx_status", &fx_status_record("网络请求失败或超时", NOW));
+    seed(
+        &store,
+        "fx_status",
+        &fx_status_record("网络请求失败或超时", NOW),
+    );
 
     let page: serde_json::Value =
         serde_json::from_str(&call_json(&mut store, &instance, "render_page", "{}")).unwrap();
@@ -847,13 +1137,16 @@ fn cached_page_appends_last_refresh_failure() {
     assert_eq!(http_calls(&store), 0, "有缓存不拉");
     let notices = notice_texts(&page);
     assert!(
-        notices.iter().any(|t| t.contains(&format!("汇率基准 CNY，更新时间 {}", ts(NOW - 7_200)))),
+        notices
+            .iter()
+            .any(|t| t.contains(&format!("汇率基准 CNY，更新时间 {}", ts(NOW - 7_200)))),
         "汇率基准条保留：{notices:?}"
     );
     assert!(
-        notices
-            .iter()
-            .any(|t| t.contains(&format!("最近一次刷新 {} 失败：网络请求失败或超时", ts(NOW)))),
+        notices.iter().any(|t| t.contains(&format!(
+            "最近一次刷新 {} 失败：网络请求失败或超时",
+            ts(NOW)
+        ))),
         "应追加失败原因与尝试时间：{notices:?}"
     );
 }
@@ -868,7 +1161,11 @@ fn junk_fx_status_does_not_break_the_page() {
     for junk in ["{半截的 JSON", r#"{"reason":123,"attempted_at":"昨天"}"#] {
         let host = Host::default();
         let (mut store, instance) = instantiate(&engine, &wasm, host);
-        seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
+        seed(
+            &store,
+            "config",
+            r#"{"target_currency":"CNY","threshold_days":7}"#,
+        );
         seed(&store, "fx", &fx_record("CNY", NOW - 3_600));
         seed(&store, "fx_status", junk);
 
@@ -894,13 +1191,20 @@ fn render_page_carries_no_toast() {
     let host = Host::default();
     host.http_body.lock().unwrap().replace(fx_json("CNY"));
     let (mut store, instance) = instantiate(&engine, &wasm, host);
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
 
     let page: serde_json::Value =
         serde_json::from_str(&call_json(&mut store, &instance, "render_page", "{}")).unwrap();
 
     assert!(page.get("toast").is_none(), "首屏不该带 toast：{page}");
-    assert_eq!(page["title"], "财务统计", "仍应是一份正常的页面描述：{page}");
+    assert_eq!(
+        page["title"], "财务统计",
+        "仍应是一份正常的页面描述：{page}"
+    );
 }
 
 /// 认不出的动作不报错也不弹提示：当作「没带动作」返回一份普通页面描述，
@@ -911,16 +1215,34 @@ fn unknown_action_returns_plain_page_without_toast() {
     let wasm = build_wasm();
     let host = Host::default(); // http_body 保持 None：拉了会失败
     let (mut store, instance) = instantiate(&engine, &wasm, host);
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
 
-    let resp: serde_json::Value =
-        serde_json::from_str(&call_json(&mut store, &instance, "on_action", r#"{"action":"nope"}"#))
-            .unwrap();
+    let resp: serde_json::Value = serde_json::from_str(&call_json(
+        &mut store,
+        &instance,
+        "on_action",
+        r#"{"action":"nope"}"#,
+    ))
+    .unwrap();
 
     assert_eq!(http_calls(&store), 0, "未注册的动作不该触发 http_get");
-    assert!(resp.get("toast").is_none(), "未注册的动作不该弹提示：{resp}");
-    assert_eq!(resp["title"], "财务统计", "仍应是一份正常的页面描述：{resp}");
-    assert_eq!(form_block(&resp)["action"], "save_node", "页面结构完整（form 块仍在）：{resp}");
+    assert!(
+        resp.get("toast").is_none(),
+        "未注册的动作不该弹提示：{resp}"
+    );
+    assert_eq!(
+        resp["title"], "财务统计",
+        "仍应是一份正常的页面描述：{resp}"
+    );
+    assert_eq!(
+        form_block(&resp)["action"],
+        "save_node",
+        "页面结构完整（form 块仍在）：{resp}"
+    );
 }
 
 /// KTD3：保存这条路不拉汇率——保存不阻塞在网络往返上（切币种与手动刷新
@@ -932,8 +1254,16 @@ fn save_node_action_does_not_fetch_fx() {
     let host = Host::default(); // 拉了会失败，正好用计数断言"没拉"
     declare_host_nodes(&host, &[(1, "edge-1")]);
     let (mut store, instance) = instantiate(&engine, &wasm, host);
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
-    seed(&store, "node:1", &node_record("edge-1", 10.0, "USD", "monthly", None));
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
+    seed(
+        &store,
+        "node:1",
+        &node_record("edge-1", 10.0, "USD", "monthly", None),
+    );
 
     let resp: serde_json::Value = serde_json::from_str(&call_json(
         &mut store,
@@ -962,8 +1292,16 @@ fn successful_refresh_clears_failure_status() {
     let host = Host::default();
     host.http_body.lock().unwrap().replace(fx_json("CNY"));
     let (mut store, instance) = instantiate(&engine, &wasm, host);
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
-    seed(&store, "fx_status", &fx_status_record("网络请求失败或超时", NOW - 3_600));
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
+    seed(
+        &store,
+        "fx_status",
+        &fx_status_record("网络请求失败或超时", NOW - 3_600),
+    );
 
     let resp: serde_json::Value = serde_json::from_str(&call_json(
         &mut store,
@@ -976,7 +1314,10 @@ fn successful_refresh_clears_failure_status() {
     assert_eq!(toast_of(&resp).0, "success");
     let data = store.data().data.lock().unwrap().clone();
     assert!(data.contains_key("fx"), "成功应写入汇率缓存");
-    assert!(!data.contains_key("fx_status"), "成功应清掉失败记录：{data:?}");
+    assert!(
+        !data.contains_key("fx_status"),
+        "成功应清掉失败记录：{data:?}"
+    );
     assert!(
         !notice_texts(&resp).iter().any(|t| t.contains("失败")),
         "清掉失败记录后页面不应再提失败：{:?}",
@@ -994,29 +1335,53 @@ fn failure_reasons_are_classified_and_recorded_everywhere() {
     // 网络失败（http 负错误码 -4）：tick 也要记。
     let host = Host::default();
     let (mut store, instance) = instantiate(&engine, &wasm, host);
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
     tick(&mut store, &instance);
     let st: serde_json::Value =
         serde_json::from_str(&store.data().data.lock().unwrap()["fx_status"]).unwrap();
-    assert_eq!(st["reason"], "网络请求失败或超时", "负错误码应分类成可读文案：{st}");
+    assert_eq!(
+        st["reason"], "网络请求失败或超时",
+        "负错误码应分类成可读文案：{st}"
+    );
     assert_eq!(st["attempted_at"], NOW, "应记下尝试时间");
 
     // 响应不是 JSON。
     let host = Host::default();
-    host.http_body.lock().unwrap().replace("<html>502</html>".into());
+    host.http_body
+        .lock()
+        .unwrap()
+        .replace("<html>502</html>".into());
     let (mut store, instance) = instantiate(&engine, &wasm, host);
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
     tick(&mut store, &instance);
     let st: serde_json::Value =
         serde_json::from_str(&store.data().data.lock().unwrap()["fx_status"]).unwrap();
     let reason = st["reason"].as_str().unwrap();
-    assert!(reason.contains("JSON"), "解析失败要说明是 JSON 问题：{reason}");
+    assert!(
+        reason.contains("JSON"),
+        "解析失败要说明是 JSON 问题：{reason}"
+    );
 
     // 是 JSON 但没有 rates。
     let host = Host::default();
-    host.http_body.lock().unwrap().replace(r#"{"amount":1.0,"base":"CNY"}"#.into());
+    host.http_body
+        .lock()
+        .unwrap()
+        .replace(r#"{"amount":1.0,"base":"CNY"}"#.into());
     let (mut store, instance) = instantiate(&engine, &wasm, host);
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
     tick(&mut store, &instance);
     let st: serde_json::Value =
         serde_json::from_str(&store.data().data.lock().unwrap()["fx_status"]).unwrap();
@@ -1030,7 +1395,11 @@ fn failure_reasons_are_classified_and_recorded_everywhere() {
     let host = Host::default();
     *host.http_error.lock().unwrap() = Some(-5);
     let (mut store, instance) = instantiate(&engine, &wasm, host);
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
     tick(&mut store, &instance);
     let st: serde_json::Value =
         serde_json::from_str(&store.data().data.lock().unwrap()["fx_status"]).unwrap();
@@ -1044,7 +1413,11 @@ fn failure_reasons_are_classified_and_recorded_everywhere() {
     let host = Host::default();
     *host.http_error.lock().unwrap() = Some(-7);
     let (mut store, instance) = instantiate(&engine, &wasm, host);
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
     tick(&mut store, &instance);
     let st: serde_json::Value =
         serde_json::from_str(&store.data().data.lock().unwrap()["fx_status"]).unwrap();
@@ -1070,24 +1443,42 @@ fn page_renders_within_the_production_fuel_budget() {
     let wasm = build_wasm();
     let host = Host::default();
     for i in 1..=100 {
-        host.nodes.lock().unwrap().push((i, format!("edge-{i}"), false));
+        host.nodes
+            .lock()
+            .unwrap()
+            .push((i, format!("edge-{i}"), false));
     }
     let (mut store, instance) = instantiate(&engine, &wasm, host);
     store.set_fuel(PROD_HOOK_FUEL).unwrap();
 
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
     for i in 1..=100 {
         seed(
             &store,
             &format!("node:{i}"),
-            &node_record(&format!("edge-{i}"), 10.0, "USD", "monthly", Some("2027-01-20")),
+            &node_record(
+                &format!("edge-{i}"),
+                10.0,
+                "USD",
+                "monthly",
+                Some("2027-01-20"),
+            ),
         );
     }
 
     // call_json 在 trap 时 panic:渲染不出来就是这条断言先炸。
     let page: serde_json::Value =
         serde_json::from_str(&call_json(&mut store, &instance, "render_page", "{}")).unwrap();
-    let rows = page["blocks"].as_array().unwrap().iter().find(|b| b["type"] == "form").unwrap()["rows"]
+    let rows = page["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["type"] == "form")
+        .unwrap()["rows"]
         .as_array()
         .unwrap()
         .len();
@@ -1105,9 +1496,21 @@ fn page_totals_convert_and_skip_free() {
     declare_host_nodes(&host, &[(1, "paid"), (2, "free")]);
     let (mut store, instance) = instantiate(&engine, &wasm, host);
 
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
-    seed(&store, "node:1", &node_record("paid", 10.0, "USD", "monthly", None));
-    seed(&store, "node:2", &node_record("free", 0.0, "USD", "monthly", None));
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
+    seed(
+        &store,
+        "node:1",
+        &node_record("paid", 10.0, "USD", "monthly", None),
+    );
+    seed(
+        &store,
+        "node:2",
+        &node_record("free", 0.0, "USD", "monthly", None),
+    );
 
     call_unit(&mut store, &instance, "on_tick");
     let page: serde_json::Value =
@@ -1115,9 +1518,16 @@ fn page_totals_convert_and_skip_free() {
     let stats = stat_block(&page);
     let annual = stat_amount(&page, "年化续费总成本");
     // 10 USD * 12 = 120 USD/年 → /0.14 ≈ 857.14 CNY。免费节点不计入。
-    assert!((annual - 120.0 / 0.14).abs() < 1.0, "年化应约 {:.2}，实际 {annual}", 120.0 / 0.14);
+    assert!(
+        (annual - 120.0 / 0.14).abs() < 1.0,
+        "年化应约 {:.2}，实际 {annual}",
+        120.0 / 0.14
+    );
     // 金额带币种符号：目标币种 CNY → ¥（符号由插件拼好，面板不认识币种）。
-    assert!(stat_value(&page, "年化续费总成本").starts_with('¥'), "金额应带币种符号：{stats}");
+    assert!(
+        stat_value(&page, "年化续费总成本").starts_with('¥'),
+        "金额应带币种符号：{stats}"
+    );
 }
 
 /// Covers AE2：周期内剩余比例折算。
@@ -1130,20 +1540,35 @@ fn remaining_value_prorates_within_cycle() {
     declare_host_nodes(&host, &[(1, "edge"), (2, "freebie")]);
     let (mut store, instance) = instantiate(&engine, &wasm, host);
 
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
     // 月付 10 USD，30 天周期还剩 15 天 → 5 USD → /0.14 CNY。
     let in15 = (today() + chrono::Duration::days(15)).to_string();
-    seed(&store, "node:1", &node_record("edge", 10.0, "USD", "monthly", Some(&in15)));
+    seed(
+        &store,
+        "node:1",
+        &node_record("edge", 10.0, "USD", "monthly", Some(&in15)),
+    );
     // 标成免费的机器：留着价格与到期日也不算剩余。它与 once 走的不是同一条路
     // ——一旦落进「按购买日折算」那支，这台会凭空多出一份剩余价值。
-    seed(&store, "node:2", &node_record("freebie", 10.0, "USD", "free", Some(&in15)));
+    seed(
+        &store,
+        "node:2",
+        &node_record("freebie", 10.0, "USD", "free", Some(&in15)),
+    );
 
     call_unit(&mut store, &instance, "on_tick");
     let page: serde_json::Value =
         serde_json::from_str(&call_json(&mut store, &instance, "render_page", "{}")).unwrap();
     let remaining = stat_amount(&page, "剩余总价值");
     let expect = 5.0 / 0.14;
-    assert!((remaining - expect).abs() < 1.0, "只有付费那台折算剩余：应约 {expect:.2}，实际 {remaining}");
+    assert!(
+        (remaining - expect).abs() < 1.0,
+        "只有付费那台折算剩余：应约 {expect:.2}，实际 {remaining}"
+    );
 }
 
 /// 历史数据里拼错的周期会被 `cycle_months` 静默剔出年化成本（返回 None）——
@@ -1154,21 +1579,57 @@ fn unrecognised_billing_cycles_are_surfaced() {
     let wasm = build_wasm();
     let host = Host::default();
     host.http_body.lock().unwrap().replace(fx_json("CNY"));
-    declare_host_nodes(&host, &[(1, "typo-a"), (2, "typo-b"), (3, "ok"), (4, "lifetime"), (5, "gratis")]);
+    declare_host_nodes(
+        &host,
+        &[
+            (1, "typo-a"),
+            (2, "typo-b"),
+            (3, "ok"),
+            (4, "lifetime"),
+            (5, "gratis"),
+        ],
+    );
     let (mut store, instance) = instantiate(&engine, &wasm, host);
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
-    seed(&store, "node:1", &node_record("typo-a", 10.0, "USD", "montly", None));
-    seed(&store, "node:2", &node_record("typo-b", 10.0, "USD", "yearlyy", None));
-    seed(&store, "node:3", &node_record("ok", 10.0, "USD", "monthly", None));
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
+    seed(
+        &store,
+        "node:1",
+        &node_record("typo-a", 10.0, "USD", "montly", None),
+    );
+    seed(
+        &store,
+        "node:2",
+        &node_record("typo-b", 10.0, "USD", "yearlyy", None),
+    );
+    seed(
+        &store,
+        "node:3",
+        &node_record("ok", 10.0, "USD", "monthly", None),
+    );
     // once 与 free 都是统计认得的一次性/免费取值，不该被列进「认不出」的名单。
-    seed(&store, "node:4", &node_record("lifetime", 10.0, "USD", "once", None));
-    seed(&store, "node:5", &node_record("gratis", 10.0, "USD", "free", None));
+    seed(
+        &store,
+        "node:4",
+        &node_record("lifetime", 10.0, "USD", "once", None),
+    );
+    seed(
+        &store,
+        "node:5",
+        &node_record("gratis", 10.0, "USD", "free", None),
+    );
 
     let page: serde_json::Value =
         serde_json::from_str(&call_json(&mut store, &instance, "render_page", "{}")).unwrap();
 
     let notices = notice_texts(&page);
-    let warned: Vec<&String> = notices.iter().filter(|t| t.contains("计费周期无法识别")).collect();
+    let warned: Vec<&String> = notices
+        .iter()
+        .filter(|t| t.contains("计费周期无法识别"))
+        .collect();
     assert_eq!(warned.len(), 1, "只发一条周期提示：{notices:?}");
     let text = warned[0];
     assert!(text.contains("montly"), "应列出认不出的取值：{text}");
@@ -1182,7 +1643,10 @@ fn unrecognised_billing_cycles_are_surfaced() {
     // 统计口径不变：只有认得出周期的那台进年化（10 USD/月 → 120 USD/年）；
     // 免费的与一次性的都不进。
     let annual = stat_amount(&page, "年化续费总成本");
-    assert!((annual - 120.0 / 0.14).abs() < 1.0, "只有认得出周期的那台计年化，实际 {annual}");
+    assert!(
+        (annual - 120.0 / 0.14).abs() < 1.0,
+        "只有认得出周期的那台计年化，实际 {annual}"
+    );
 }
 
 /// set_currency 持久化到 config，并立即按新币种重算；成功返回提示。
@@ -1193,7 +1657,11 @@ fn set_currency_persists_and_recomputes() {
     let host = Host::default();
     host.http_body.lock().unwrap().replace(fx_json("CNY"));
     let (mut store, instance) = instantiate(&engine, &wasm, host);
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
 
     let resp: serde_json::Value = serde_json::from_str(&call_json(
         &mut store,
@@ -1204,7 +1672,11 @@ fn set_currency_persists_and_recomputes() {
     .unwrap();
     let cfg = store.data().data.lock().unwrap()["config"].clone();
     assert!(cfg.contains("EUR"), "config 应持久化新币种：{cfg}");
-    assert_eq!(toast_of(&resp), ("success".into(), "已切换币种".into()), "切币种成功应提示");
+    assert_eq!(
+        toast_of(&resp),
+        ("success".into(), "已切换币种".into()),
+        "切币种成功应提示"
+    );
 }
 
 /// 币种符号跟目标币种走：汇总金额、展示币种的下拉与行里的价格前缀一起换。
@@ -1216,21 +1688,39 @@ fn currency_symbols_follow_the_target_currency() {
     host.http_body.lock().unwrap().replace(fx_json("CNY"));
     declare_host_nodes(&host, &[(1, "paid-usd"), (2, "paid-cny")]);
     let (mut store, instance) = instantiate(&engine, &wasm, host);
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
-    seed(&store, "node:1", &node_record("paid-usd", 10.0, "USD", "monthly", None));
-    seed(&store, "node:2", &node_record("paid-cny", 10.0, "CNY", "yearly", None));
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
+    seed(
+        &store,
+        "node:1",
+        &node_record("paid-usd", 10.0, "USD", "monthly", None),
+    );
+    seed(
+        &store,
+        "node:2",
+        &node_record("paid-cny", 10.0, "CNY", "yearly", None),
+    );
 
     let page: serde_json::Value =
         serde_json::from_str(&call_json(&mut store, &instance, "render_page", "{}")).unwrap();
 
     // 汇总按目标币种 CNY 印 ¥。
-    assert!(stat_value(&page, "年化续费总成本").starts_with('¥'), "汇总应带目标币种符号：{page}");
+    assert!(
+        stat_value(&page, "年化续费总成本").starts_with('¥'),
+        "汇总应带目标币种符号：{page}"
+    );
     // 展示币种是 stat 卡片的第一格（与两个金额同一行），取值与选项都带符号。
     let control = stat_control(&page);
     assert_eq!(control["value"], "CNY");
     assert_eq!(control["action"], "set_currency");
     let opts = option_pairs(&control["options"]);
-    assert!(opts.contains(&("USD", "$ USD")), "展示币种的下拉应带符号：{opts:?}");
+    assert!(
+        opts.contains(&("USD", "$ USD")),
+        "展示币种的下拉应带符号：{opts:?}"
+    );
     // 行里的价格前缀随**同行**的币种，不随目标币种。
     let rows = form_block(&page)["rows"].as_array().unwrap();
     assert_eq!(rows[0]["price_symbol"], "$", "USD 那台的前缀是 $：{rows:?}");
@@ -1244,10 +1734,16 @@ fn currency_symbols_follow_the_target_currency() {
         r#"{"action":"set_currency","value":"EUR"}"#,
     ))
     .unwrap();
-    assert!(stat_value(&resp, "年化续费总成本").starts_with('€'), "切币种后汇总符号应跟着换：{resp}");
+    assert!(
+        stat_value(&resp, "年化续费总成本").starts_with('€'),
+        "切币种后汇总符号应跟着换：{resp}"
+    );
     assert_eq!(stat_control(&resp)["value"], "EUR");
     let rows = form_block(&resp)["rows"].as_array().unwrap();
-    assert_eq!(rows[0]["price_symbol"], "$", "换展示币种不该动节点自己的币种：{rows:?}");
+    assert_eq!(
+        rows[0]["price_symbol"], "$",
+        "换展示币种不该动节点自己的币种：{rows:?}"
+    );
 }
 
 /// 编辑表加一列「折算价格」：每行按目标币种换算后的金额。免费节点显示「免费」；
@@ -1261,10 +1757,26 @@ fn form_table_shows_price_converted_to_target_currency() {
     host.http_body.lock().unwrap().replace(fx_json("CNY"));
     declare_host_nodes(&host, &[(1, "paid-usd"), (2, "paid-cny"), (3, "gratis")]);
     let (mut store, instance) = instantiate(&engine, &wasm, host);
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
-    seed(&store, "node:1", &node_record("paid-usd", 10.0, "USD", "monthly", None));
-    seed(&store, "node:2", &node_record("paid-cny", 10.0, "CNY", "yearly", None));
-    seed(&store, "node:3", &node_record("gratis", 0.0, "USD", "free", None));
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
+    seed(
+        &store,
+        "node:1",
+        &node_record("paid-usd", 10.0, "USD", "monthly", None),
+    );
+    seed(
+        &store,
+        "node:2",
+        &node_record("paid-cny", 10.0, "CNY", "yearly", None),
+    );
+    seed(
+        &store,
+        "node:3",
+        &node_record("gratis", 0.0, "USD", "free", None),
+    );
 
     let page: serde_json::Value =
         serde_json::from_str(&call_json(&mut store, &instance, "render_page", "{}")).unwrap();
@@ -1278,12 +1790,19 @@ fn form_table_shows_price_converted_to_target_currency() {
         .iter()
         .map(|f| f["name"].as_str().unwrap())
         .collect();
-    let price_idx = names.iter().position(|n| *n == "price").expect("应有 price 字段");
+    let price_idx = names
+        .iter()
+        .position(|n| *n == "price")
+        .expect("应有 price 字段");
     let display_idx = names
         .iter()
         .position(|n| *n == "display_price")
         .unwrap_or_else(|| panic!("字段声明应有 display_price：{names:?}"));
-    assert_eq!(display_idx, price_idx - 1, "折算价格列应在价格列之前：{names:?}");
+    assert_eq!(
+        display_idx,
+        price_idx - 1,
+        "折算价格列应在价格列之前：{names:?}"
+    );
     let field = form["fields"].as_array().unwrap()[display_idx].clone();
     assert_eq!(field["label"], "折算价格", "列名应是「折算价格」：{field}");
     assert_eq!(
@@ -1293,9 +1812,18 @@ fn form_table_shows_price_converted_to_target_currency() {
 
     // 行值：10 USD → 1/0.14 CNY；10 CNY → 10 CNY；免费 → "免费"。
     let rows = form["rows"].as_array().unwrap();
-    assert_eq!(rows[0]["display_price"], "¥71.43", "10 USD ≈ 71.43 CNY：{rows:?}");
-    assert_eq!(rows[1]["display_price"], "¥10.00", "同币种直接按本币种格式化：{rows:?}");
-    assert_eq!(rows[2]["display_price"], "免费", "免费的机器不显示金额：{rows:?}");
+    assert_eq!(
+        rows[0]["display_price"], "¥71.43",
+        "10 USD ≈ 71.43 CNY：{rows:?}"
+    );
+    assert_eq!(
+        rows[1]["display_price"], "¥10.00",
+        "同币种直接按本币种格式化：{rows:?}"
+    );
+    assert_eq!(
+        rows[2]["display_price"], "免费",
+        "免费的机器不显示金额：{rows:?}"
+    );
 
     // 切到 EUR：每行折算价格应立刻跟新目标币种重算，不依赖节点自己的币种。
     // mock body 一直不变（rates[USD]=0.14, rates[CNY]=1.0），target=EUR 后只是
@@ -1308,9 +1836,18 @@ fn form_table_shows_price_converted_to_target_currency() {
     ))
     .unwrap();
     let rows = form_block(&resp)["rows"].as_array().unwrap();
-    assert_eq!(rows[0]["display_price"], "€71.43", "切到 EUR 后 10 USD 折成 10/0.14 EUR：{rows:?}");
-    assert_eq!(rows[1]["display_price"], "€10.00", "10 CNY 在 rates[CNY]=1.0 下折成 10 EUR：{rows:?}");
-    assert_eq!(rows[2]["display_price"], "免费", "免费机器与目标币种无关：{rows:?}");
+    assert_eq!(
+        rows[0]["display_price"], "€71.43",
+        "切到 EUR 后 10 USD 折成 10/0.14 EUR：{rows:?}"
+    );
+    assert_eq!(
+        rows[1]["display_price"], "€10.00",
+        "10 CNY 在 rates[CNY]=1.0 下折成 10 EUR：{rows:?}"
+    );
+    assert_eq!(
+        rows[2]["display_price"], "免费",
+        "免费机器与目标币种无关：{rows:?}"
+    );
 }
 
 /// 汇率不可用时折算价格列显示「—」——与汇总那两格同一处理。
@@ -1322,13 +1859,24 @@ fn display_price_is_dash_when_fx_unavailable() {
     // http_body 留空：render_page 里允许的初次拉取会拿 -4 失败，没缓存。
     declare_host_nodes(&host, &[(1, "paid")]);
     let (mut store, instance) = instantiate(&engine, &wasm, host);
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
-    seed(&store, "node:1", &node_record("paid", 10.0, "USD", "monthly", None));
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
+    seed(
+        &store,
+        "node:1",
+        &node_record("paid", 10.0, "USD", "monthly", None),
+    );
 
     let page: serde_json::Value =
         serde_json::from_str(&call_json(&mut store, &instance, "render_page", "{}")).unwrap();
     let rows = form_block(&page)["rows"].as_array().unwrap();
-    assert_eq!(rows[0]["display_price"], "—", "汇率缺失时折算价格印「—」：{rows:?}");
+    assert_eq!(
+        rows[0]["display_price"], "—",
+        "汇率缺失时折算价格印「—」：{rows:?}"
+    );
 }
 
 /// 页面行序必须与 hub 的节点列表一致。hub 列表来自 `SELECT * FROM node ORDER BY
@@ -1346,7 +1894,13 @@ fn form_rows_follow_the_host_node_order() {
     let host = Host::default();
     host.http_body.lock().unwrap().replace(fx_json("CNY"));
     let names: Vec<(i64, String)> = (1..=12).rev().map(|i| (i, format!("edge-{i}"))).collect();
-    declare_host_nodes(&host, &names.iter().map(|(id, n)| (*id, n.as_str())).collect::<Vec<_>>());
+    declare_host_nodes(
+        &host,
+        &names
+            .iter()
+            .map(|(id, n)| (*id, n.as_str()))
+            .collect::<Vec<_>>(),
+    );
     let (mut store, instance) = instantiate(&engine, &wasm, host);
     for i in 1..=12 {
         // node:3 故意不预置：它会在这次渲染里被对账建出来，行序仍须落在宿主的
@@ -1363,7 +1917,12 @@ fn form_rows_follow_the_host_node_order() {
     let row_ids = |store: &mut Store<Host>| -> Vec<i64> {
         let page: serde_json::Value =
             serde_json::from_str(&call_json(store, &instance, "render_page", "{}")).unwrap();
-        form_block(&page)["rows"].as_array().unwrap().iter().map(|r| r["id"].as_i64().unwrap()).collect()
+        form_block(&page)["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_i64().unwrap())
+            .collect()
     };
     let first = row_ids(&mut store);
     assert_eq!(
@@ -1371,7 +1930,11 @@ fn form_rows_follow_the_host_node_order() {
         vec![12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1],
         "行序应与 hub 节点列表同序（宿主序），不是记录键序、也不是数字 id 序"
     );
-    assert_eq!(row_ids(&mut store), first, "同一份数据两次渲染的行序必须一致");
+    assert_eq!(
+        row_ids(&mut store),
+        first,
+        "同一份数据两次渲染的行序必须一致"
+    );
 }
 
 /// 对账：宿主已不存在的节点，其记录随之删除；宿主仍有的不动。
@@ -1383,8 +1946,16 @@ fn reconcile_prunes_records_of_deleted_nodes() {
     host.nodes.lock().unwrap().push((1, "kept".into(), true)); // 只保留 1
     host.http_body.lock().unwrap().replace(fx_json("CNY"));
     let (mut store, instance) = instantiate(&engine, &wasm, host);
-    seed(&store, "node:1", &node_record("kept", 1.0, "USD", "monthly", None));
-    seed(&store, "node:99", &node_record("gone", 1.0, "USD", "monthly", None));
+    seed(
+        &store,
+        "node:1",
+        &node_record("kept", 1.0, "USD", "monthly", None),
+    );
+    seed(
+        &store,
+        "node:99",
+        &node_record("gone", 1.0, "USD", "monthly", None),
+    );
 
     tick(&mut store, &instance);
     let data = store.data().data.lock().unwrap().clone();
@@ -1401,22 +1972,44 @@ fn reconcile_keeps_everything_when_nodes_query_fails() {
     host.nodes.lock().unwrap().push((1, "kept".into(), true));
     host.nodes_error.lock().unwrap().replace(-8);
     let (mut store, instance) = instantiate(&engine, &wasm, host);
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
     // 一台正落在提醒窗口里的机器：宿主读失败**只**该跳过滚动，提醒照发——它读的
     // 全是插件自己的数据（expires_at + 阈值 + 去重状态），不依赖宿主那份快照。
     let soon = (today() + chrono::Duration::days(7)).to_string();
-    seed(&store, "node:1", &node_record("kept", 5.0, "USD", "monthly", Some(&soon)));
-    seed(&store, "node:99", &node_record("gone", 5.0, "USD", "monthly", None));
+    seed(
+        &store,
+        "node:1",
+        &node_record("kept", 5.0, "USD", "monthly", Some(&soon)),
+    );
+    seed(
+        &store,
+        "node:99",
+        &node_record("gone", 5.0, "USD", "monthly", None),
+    );
 
     let emitted = tick(&mut store, &instance);
     let data = store.data().data.lock().unwrap().clone();
-    assert!(data.contains_key("node:1") && data.contains_key("node:99"), "查询失败时一条都不删");
-    assert_eq!(emitted, vec!["plugin_expiry_soon"], "宿主查询失败不该吞掉到期提醒");
+    assert!(
+        data.contains_key("node:1") && data.contains_key("node:99"),
+        "查询失败时一条都不删"
+    );
+    assert_eq!(
+        emitted,
+        vec!["plugin_expiry_soon"],
+        "宿主查询失败不该吞掉到期提醒"
+    );
 
     // 页面渲染同样以对账兜底，失败路径也不能删。
     let _ = call_json(&mut store, &instance, "render_page", "");
     let data = store.data().data.lock().unwrap().clone();
-    assert!(data.contains_key("node:99"), "渲染页面时的对账失败同样不删记录");
+    assert!(
+        data.contains_key("node:99"),
+        "渲染页面时的对账失败同样不删记录"
+    );
 }
 
 /// 插件自己的记录读不出来（超配额 / 数据库错）时**一条都不许改写**：把读失败当成
@@ -1429,8 +2022,16 @@ fn an_unreadable_record_set_never_rewrites_records() {
     host.nodes.lock().unwrap().push((1, "kept".into(), true));
     host.data_error.lock().unwrap().replace(-6);
     let (mut store, instance) = instantiate(&engine, &wasm, host);
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
-    seed(&store, "node:1", &node_record("kept", 42.0, "USD", "monthly", None));
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
+    seed(
+        &store,
+        "node:1",
+        &node_record("kept", 42.0, "USD", "monthly", None),
+    );
 
     tick(&mut store, &instance);
     let rec = store.data().data.lock().unwrap()["node:1"].clone();
@@ -1439,9 +2040,14 @@ fn an_unreadable_record_set_never_rewrites_records() {
     // 页面也不能装作「一台机器都没有」：空表 + 一条说明。
     let page: serde_json::Value =
         serde_json::from_str(&call_json(&mut store, &instance, "render_page", "{}")).unwrap();
-    assert!(form_block(&page)["rows"].as_array().unwrap().is_empty(), "读不到就如实留空");
     assert!(
-        notice_texts(&page).iter().any(|t| t.contains("读不到插件存的节点记录")),
+        form_block(&page)["rows"].as_array().unwrap().is_empty(),
+        "读不到就如实留空"
+    );
+    assert!(
+        notice_texts(&page)
+            .iter()
+            .any(|t| t.contains("读不到插件存的节点记录")),
         "要说明为什么是空的：{:?}",
         notice_texts(&page)
     );
@@ -1461,7 +2067,11 @@ fn on_event_fits_the_production_event_fuel_budget() {
     let (mut store, instance) = instantiate(&engine, &wasm, Host::default());
     store.set_fuel(PROD_EVENT_FUEL).unwrap();
 
-    dispatch_event(&mut store, &instance, &node_added_event(7, "edge-7", 1_700_000_007));
+    dispatch_event(
+        &mut store,
+        &instance,
+        &node_added_event(7, "edge-7", 1_700_000_007),
+    );
     let rec: serde_json::Value =
         serde_json::from_str(&store.data().data.lock().unwrap()["node:7"]).unwrap();
     assert_eq!(rec["name"], "edge-7", "生产事件预算下也要跑完：{rec}");
@@ -1474,13 +2084,20 @@ fn node_added_event_creates_a_blank_record() {
     let wasm = build_wasm();
     let (mut store, instance) = instantiate(&engine, &wasm, Host::default());
 
-    dispatch_event(&mut store, &instance, &node_added_event(7, "edge-7", 1_700_000_007));
+    dispatch_event(
+        &mut store,
+        &instance,
+        &node_added_event(7, "edge-7", 1_700_000_007),
+    );
     let rec: serde_json::Value =
         serde_json::from_str(&store.data().data.lock().unwrap()["node:7"]).unwrap();
     assert_eq!(rec["name"], "edge-7");
     assert_eq!(rec["price"], 0.0, "新建的是空白记录：{rec}");
     assert_eq!(rec["billing_cycle"], "yearly");
-    assert_eq!(rec["host_created_at"], 1_700_000_007, "记录带上宿主身份：{rec}");
+    assert_eq!(
+        rec["host_created_at"], 1_700_000_007,
+        "记录带上宿主身份：{rec}"
+    );
 }
 
 /// 同一台机器的事件迟到或重投时不能抹掉操作员已填的数据；身份不同（id 被复用）
@@ -1490,15 +2107,27 @@ fn a_late_duplicate_node_added_keeps_the_edited_record() {
     let engine = engine();
     let wasm = build_wasm();
     let (mut store, instance) = instantiate(&engine, &wasm, Host::default());
-    seed(&store, "node:7", &node_record_owned("edge-7", 42.0, "USD", "yearly", None, 1_700_000_007));
+    seed(
+        &store,
+        "node:7",
+        &node_record_owned("edge-7", 42.0, "USD", "yearly", None, 1_700_000_007),
+    );
 
-    dispatch_event(&mut store, &instance, &node_added_event(7, "edge-7", 1_700_000_007));
+    dispatch_event(
+        &mut store,
+        &instance,
+        &node_added_event(7, "edge-7", 1_700_000_007),
+    );
     let rec: serde_json::Value =
         serde_json::from_str(&store.data().data.lock().unwrap()["node:7"]).unwrap();
     assert_eq!(rec["price"], 42.0, "同一台机器的重投不改写记录：{rec}");
 
     // id 被复用：身份变了，记录必须重置成新机器的空白记录。
-    dispatch_event(&mut store, &instance, &node_added_event(7, "edge-7-new", 1_700_000_999));
+    dispatch_event(
+        &mut store,
+        &instance,
+        &node_added_event(7, "edge-7-new", 1_700_000_999),
+    );
     let rec: serde_json::Value =
         serde_json::from_str(&store.data().data.lock().unwrap()["node:7"]).unwrap();
     assert_eq!(rec["host_created_at"], 1_700_000_999);
@@ -1512,10 +2141,17 @@ fn node_deleted_event_removes_a_matching_record() {
     let engine = engine();
     let wasm = build_wasm();
     let (mut store, instance) = instantiate(&engine, &wasm, Host::default());
-    seed(&store, "node:7", &node_record_owned("edge-7", 10.0, "USD", "monthly", None, 1_700_000_007));
+    seed(
+        &store,
+        "node:7",
+        &node_record_owned("edge-7", 10.0, "USD", "monthly", None, 1_700_000_007),
+    );
 
     dispatch_event(&mut store, &instance, &node_deleted_event(7, 1_700_000_007));
-    assert!(!store.data().data.lock().unwrap().contains_key("node:7"), "身份相符即删");
+    assert!(
+        !store.data().data.lock().unwrap().contains_key("node:7"),
+        "身份相符即删"
+    );
 }
 
 /// 事件异步派发会乱序：id 已被复用给新机器时，迟到的旧删除事件不能删掉新记录。
@@ -1525,7 +2161,11 @@ fn node_deleted_event_ignores_a_reused_id() {
     let wasm = build_wasm();
     let (mut store, instance) = instantiate(&engine, &wasm, Host::default());
     // 新机器（新身份）已经占了 id 7，记录是新节点的。
-    seed(&store, "node:7", &node_record_owned("edge-7-new", 42.0, "USD", "monthly", None, 1_700_000_999));
+    seed(
+        &store,
+        "node:7",
+        &node_record_owned("edge-7-new", 42.0, "USD", "monthly", None, 1_700_000_999),
+    );
 
     dispatch_event(&mut store, &instance, &node_deleted_event(7, 1_700_000_007)); // 旧机器的删除
     let data = store.data().data.lock().unwrap().clone();
@@ -1539,16 +2179,26 @@ fn reconcile_resets_a_record_whose_host_identity_changed() {
     let engine = engine();
     let wasm = build_wasm();
     let host = Host::default();
-    host.nodes.lock().unwrap().push((7, "edge-7-new".into(), false));
+    host.nodes
+        .lock()
+        .unwrap()
+        .push((7, "edge-7-new".into(), false));
     host.http_body.lock().unwrap().replace(fx_json("CNY"));
     let (mut store, instance) = instantiate(&engine, &wasm, host);
     set_created_at(&store, 7, 1_700_000_999); // 宿主那边这个 id 现在属于新机器
-    seed(&store, "node:7", &node_record_owned("edge-7-old", 42.0, "USD", "yearly", None, 1_700_000_007));
+    seed(
+        &store,
+        "node:7",
+        &node_record_owned("edge-7-old", 42.0, "USD", "yearly", None, 1_700_000_007),
+    );
 
     tick(&mut store, &instance);
     let rec: serde_json::Value =
         serde_json::from_str(&store.data().data.lock().unwrap()["node:7"]).unwrap();
-    assert_eq!(rec["host_created_at"], 1_700_000_999, "身份换成新机器的：{rec}");
+    assert_eq!(
+        rec["host_created_at"], 1_700_000_999,
+        "身份换成新机器的：{rec}"
+    );
     assert_eq!(rec["name"], "edge-7-new");
     assert_eq!(rec["price"], 0.0, "旧机器的价格不能继承：{rec}");
 }
@@ -1562,13 +2212,21 @@ fn reconcile_adopts_host_identity_for_legacy_records() {
     host.nodes.lock().unwrap().push((7, "edge-7".into(), false));
     host.http_body.lock().unwrap().replace(fx_json("CNY"));
     let (mut store, instance) = instantiate(&engine, &wasm, host);
-    seed(&store, "node:7", &node_record("edge-7", 42.0, "USD", "yearly", None));
+    seed(
+        &store,
+        "node:7",
+        &node_record("edge-7", 42.0, "USD", "yearly", None),
+    );
 
     tick(&mut store, &instance);
     let rec: serde_json::Value =
         serde_json::from_str(&store.data().data.lock().unwrap()["node:7"]).unwrap();
     assert_eq!(rec["price"], 42.0, "采纳身份不能碰价格：{rec}");
-    assert_eq!(rec["host_created_at"], DEFAULT_CREATED_AT + 7, "身份采纳为宿主当前值：{rec}");
+    assert_eq!(
+        rec["host_created_at"],
+        DEFAULT_CREATED_AT + 7,
+        "身份采纳为宿主当前值：{rec}"
+    );
 }
 
 /// Covers AE1（R1/R2）：form 字段是新式对象声明，列头为中文，币种与周期是
@@ -1579,18 +2237,33 @@ fn form_fields_declare_labels_and_select_options() {
     let wasm = build_wasm();
     let host = Host::default();
     let (mut store, instance) = instantiate(&engine, &wasm, host);
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
 
     let page: serde_json::Value =
         serde_json::from_str(&call_json(&mut store, &instance, "render_page", "{}")).unwrap();
     let form = form_block(&page);
 
     // 字段顺序即列顺序；每个字段都是对象形态（KTD1 的新式声明）。
-    let names: Vec<&str> =
-        form["fields"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap()).collect();
+    let names: Vec<&str> = form["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap())
+        .collect();
     assert_eq!(
         names,
-        ["name", "display_price", "price", "currency", "billing_cycle", "expires_at"],
+        [
+            "name",
+            "display_price",
+            "price",
+            "currency",
+            "billing_cycle",
+            "expires_at"
+        ],
         "字段集合与顺序不变：{form}"
     );
 
@@ -1603,7 +2276,11 @@ fn form_fields_declare_labels_and_select_options() {
         ("billing_cycle", "计费周期"),
         ("expires_at", "到期日"),
     ] {
-        assert_eq!(field_of(form, name)["label"], label, "{name} 应有中文标签：{form}");
+        assert_eq!(
+            field_of(form, name)["label"],
+            label,
+            "{name} 应有中文标签：{form}"
+        );
     }
 
     // 控件类型（R2）。价格是 `money`（右对齐、两位小数），前缀取自同行
@@ -1659,8 +2336,18 @@ fn form_fields_declare_labels_and_select_options() {
     );
     // 覆盖保证：cycle_months 认得的每个周期都在选项里，外加 once 与 free。
     let values: Vec<&str> = cycles.iter().map(|(v, _)| *v).collect();
-    for c in ["monthly", "quarterly", "semiannual", "yearly", "biennial", "triennial"] {
-        assert!(values.contains(&c), "周期选项应覆盖 cycle_months 的 {c}：{values:?}");
+    for c in [
+        "monthly",
+        "quarterly",
+        "semiannual",
+        "yearly",
+        "biennial",
+        "triennial",
+    ] {
+        assert!(
+            values.contains(&c),
+            "周期选项应覆盖 cycle_months 的 {c}：{values:?}"
+        );
     }
     assert!(values.contains(&"once"), "周期选项应含 once：{values:?}");
     assert!(values.contains(&"free"), "周期选项应含 free：{values:?}");
@@ -1676,8 +2363,16 @@ fn save_node_toasts_and_persists() {
     host.http_body.lock().unwrap().replace(fx_json("CNY"));
     declare_host_nodes(&host, &[(1, "edge-1")]);
     let (mut store, instance) = instantiate(&engine, &wasm, host);
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
-    seed(&store, "node:1", &node_record("edge-1", 10.0, "USD", "monthly", None));
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
+    seed(
+        &store,
+        "node:1",
+        &node_record("edge-1", 10.0, "USD", "monthly", None),
+    );
     call_unit(&mut store, &instance, "on_tick"); // 先把汇率缓存灌进去，页面才有统计块
 
     let resp: serde_json::Value = serde_json::from_str(&call_json(
@@ -1689,7 +2384,11 @@ fn save_node_toasts_and_persists() {
     ))
     .unwrap();
 
-    assert_eq!(toast_of(&resp), ("success".into(), "已保存".into()), "保存成功应提示");
+    assert_eq!(
+        toast_of(&resp),
+        ("success".into(), "已保存".into()),
+        "保存成功应提示"
+    );
 
     let rec: serde_json::Value =
         serde_json::from_str(&store.data().data.lock().unwrap()["node:1"]).unwrap();
@@ -1701,10 +2400,16 @@ fn save_node_toasts_and_persists() {
 
     // 响应里的新页面描述已按新数据重算：42.5 EUR/年 → /0.13 CNY。
     let annual = stat_amount(&resp, "年化续费总成本");
-    assert!((annual - 42.5 / 0.13).abs() < 1.0, "年化应随保存重算，实际 {annual}");
+    assert!(
+        (annual - 42.5 / 0.13).abs() < 1.0,
+        "年化应随保存重算，实际 {annual}"
+    );
     // 这台改成 EUR 后，编辑表里它的价格前缀应跟着换成 €。
     let rows = form_block(&resp)["rows"].as_array().unwrap();
-    assert_eq!(rows[0]["price_symbol"], "€", "价格前缀应随同行币种：{rows:?}");
+    assert_eq!(
+        rows[0]["price_symbol"], "€",
+        "价格前缀应随同行币种：{rows:?}"
+    );
 }
 
 /// save_node 失败路径：目标记录不存在时不谎报成功，也不凭空建记录。
@@ -1714,7 +2419,11 @@ fn save_node_without_record_toasts_error() {
     let wasm = build_wasm();
     let host = Host::default();
     let (mut store, instance) = instantiate(&engine, &wasm, host);
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
 
     let resp: serde_json::Value = serde_json::from_str(&call_json(
         &mut store,
@@ -1739,7 +2448,11 @@ fn save_node_without_id_toasts_error() {
     let wasm = build_wasm();
     let host = Host::default(); // 拉了会失败：计数为 0 才说明没拉
     let (mut store, instance) = instantiate(&engine, &wasm, host);
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
 
     let resp: serde_json::Value = serde_json::from_str(&call_json(
         &mut store,
@@ -1751,7 +2464,10 @@ fn save_node_without_id_toasts_error() {
 
     let (kind, text) = toast_of(&resp);
     assert_eq!(kind, "error", "缺 id 应给 error 提示");
-    assert!(text.contains("未指定要保存的节点"), "文案应说明缺 id：{text}");
+    assert!(
+        text.contains("未指定要保存的节点"),
+        "文案应说明缺 id：{text}"
+    );
     assert_eq!(http_calls(&store), 0, "这条路径不该拉汇率");
     let data = store.data().data.lock().unwrap().clone();
     assert!(
@@ -1770,7 +2486,11 @@ fn refresh_fx_toasts_success_and_failure() {
     let host = Host::default();
     host.http_body.lock().unwrap().replace(fx_json("CNY"));
     let (mut store, instance) = instantiate(&engine, &wasm, host);
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
     let ok: serde_json::Value = serde_json::from_str(&call_json(
         &mut store,
         &instance,
@@ -1779,12 +2499,19 @@ fn refresh_fx_toasts_success_and_failure() {
     ))
     .unwrap();
     assert_eq!(toast_of(&ok).0, "success", "刷新成功应给 success 提示");
-    assert!(store.data().data.lock().unwrap().contains_key("fx"), "成功应写入汇率缓存");
+    assert!(
+        store.data().data.lock().unwrap().contains_key("fx"),
+        "成功应写入汇率缓存"
+    );
 
     // 失败：http 返回错误码（桩宿主 -4），缓存不写、提示为失败。
     let host = Host::default(); // http_body 保持 None
     let (mut store, instance) = instantiate(&engine, &wasm, host);
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
     let bad: serde_json::Value = serde_json::from_str(&call_json(
         &mut store,
         &instance,
@@ -1796,13 +2523,19 @@ fn refresh_fx_toasts_success_and_failure() {
     assert_eq!(kind, "error", "刷新失败应给 error 提示");
     assert!(text.contains("汇率刷新失败"), "文案应说明失败：{text}");
     // 没缓存：文案要与页面的「尚未成功拉取过汇率，统计暂缺」一致，不能说沿用缓存。
-    assert!(text.contains("尚未成功拉取过汇率"), "无缓存时文案应说明统计暂缺：{text}");
+    assert!(
+        text.contains("尚未成功拉取过汇率"),
+        "无缓存时文案应说明统计暂缺：{text}"
+    );
     assert!(!text.contains("沿用"), "无缓存时不该谎称沿用旧缓存：{text}");
     // 失败原因取自插件刚落盘的记录——不硬编码原因文本，但仍能挡住「把原因丢掉」。
     let persisted: serde_json::Value =
         serde_json::from_str(&store.data().data.lock().unwrap()["fx_status"]).unwrap();
     let reason = persisted["reason"].as_str().unwrap();
-    assert!(text.contains(reason), "文案应带上落盘的失败原因 {reason:?}：{text}");
+    assert!(
+        text.contains(reason),
+        "文案应带上落盘的失败原因 {reason:?}：{text}"
+    );
     assert!(
         !store.data().data.lock().unwrap().contains_key("fx"),
         "失败的刷新不应写入汇率缓存"
@@ -1817,7 +2550,11 @@ fn refresh_fx_failure_toast_mentions_cache_and_reason() {
     let wasm = build_wasm();
     let host = Host::default(); // http_body 保持 None → 拉取失败
     let (mut store, instance) = instantiate(&engine, &wasm, host);
-    seed(&store, "config", r#"{"target_currency":"CNY","threshold_days":7}"#);
+    seed(
+        &store,
+        "config",
+        r#"{"target_currency":"CNY","threshold_days":7}"#,
+    );
     seed(&store, "fx", &fx_record("CNY", NOW - 86_400));
 
     let resp: serde_json::Value = serde_json::from_str(&call_json(
@@ -1830,14 +2567,23 @@ fn refresh_fx_failure_toast_mentions_cache_and_reason() {
 
     let (kind, text) = toast_of(&resp);
     assert_eq!(kind, "error", "刷新失败应给 error 提示");
-    assert!(text.contains("沿用最近一次缓存"), "有缓存时文案应说明沿用缓存：{text}");
+    assert!(
+        text.contains("沿用最近一次缓存"),
+        "有缓存时文案应说明沿用缓存：{text}"
+    );
     assert!(!text.contains("统计暂缺"), "有缓存时不该说统计暂缺：{text}");
     let persisted: serde_json::Value =
         serde_json::from_str(&store.data().data.lock().unwrap()["fx_status"]).unwrap();
     let reason = persisted["reason"].as_str().unwrap();
-    assert!(text.contains(reason), "文案应带上落盘的失败原因 {reason:?}：{text}");
+    assert!(
+        text.contains(reason),
+        "文案应带上落盘的失败原因 {reason:?}：{text}"
+    );
     // 旧缓存仍在，统计照旧有依据。
-    assert_eq!(store.data().data.lock().unwrap()["fx"], fx_record("CNY", NOW - 86_400));
+    assert_eq!(
+        store.data().data.lock().unwrap()["fx"],
+        fx_record("CNY", NOW - 86_400)
+    );
 }
 
 /// 面板的「测试」会合成 `node_id: 0` 的事件（真实节点 id 为正）：这类事件必须被
@@ -1856,12 +2602,312 @@ fn synthetic_test_events_are_ignored() {
         store.data().data.lock().unwrap()
     );
     dispatch_event(&mut store, &instance, &node_deleted_event(0, NOW));
-    assert!(store.data().data.lock().unwrap().is_empty(), "合成事件也不该删掉任何东西");
+    assert!(
+        store.data().data.lock().unwrap().is_empty(),
+        "合成事件也不该删掉任何东西"
+    );
 
     // 回归：真实 id 照旧（这一对先建后删，净效果为零，正是宿主测试派发的那一组）。
-    dispatch_event(&mut store, &instance, &node_added_event(7, "edge-7", 1_700_000_007));
-    assert!(store.data().data.lock().unwrap().contains_key("node:7"), "真实 id 照旧建记录");
+    dispatch_event(
+        &mut store,
+        &instance,
+        &node_added_event(7, "edge-7", 1_700_000_007),
+    );
+    assert!(
+        store.data().data.lock().unwrap().contains_key("node:7"),
+        "真实 id 照旧建记录"
+    );
     dispatch_event(&mut store, &instance, &node_deleted_event(7, 1_700_000_007));
-    assert!(!store.data().data.lock().unwrap().contains_key("node:7"), "真实 id 照旧按身份删");
+    assert!(
+        !store.data().data.lock().unwrap().contains_key("node:7"),
+        "真实 id 照旧按身份删"
+    );
 }
 
+/// 主题挂载点：插件给详情页事实块与卡片角标。主题不认识本插件，所以片段里
+/// 只有通用形态（facts / badge），续费文案由插件自己拼。
+#[test]
+fn theme_slot_renders_facts_and_badges_from_plugin_records() {
+    let engine = engine();
+    let wasm = build_wasm();
+    let host = Host::default();
+    declare_host_nodes(
+        &host,
+        &[(1, "paid"), (2, "free"), (3, "plain"), (4, "unrecorded")],
+    );
+    let (mut store, instance) = instantiate(&engine, &wasm, host);
+
+    let in10 = (today() + chrono::Duration::days(10)).to_string();
+    let past = (today() - chrono::Duration::days(2)).to_string();
+    seed(
+        &store,
+        "node:1",
+        &node_record("paid", 12.5, "USD", "monthly", Some(&in10)),
+    );
+    seed(
+        &store,
+        "node:2",
+        &node_record("free", 0.0, "USD", "free", None),
+    );
+    seed(
+        &store,
+        "node:3",
+        &node_record("plain", 30.0, "CNY", "yearly", Some(&past)),
+    );
+
+    let ctx = serde_json::json!({
+        "slot": "node.detail",
+        "nodes": [
+            {"id": 1, "name": "paid", "country": "US", "public": true},
+            {"id": 2, "name": "free", "country": "DE", "public": true},
+            {"id": 3, "name": "plain", "country": "GB", "public": true},
+            {"id": 4, "name": "unrecorded", "country": "JP", "public": true},
+        ],
+    })
+    .to_string();
+    let out: serde_json::Value =
+        serde_json::from_str(&call_json(&mut store, &instance, "render_theme_slot", &ctx)).unwrap();
+
+    let blocks = out["nodes"]["1"].as_array().expect("付费机器应有片段");
+    let facts = blocks[0]["items"].as_array().unwrap();
+    let renewal = facts
+        .iter()
+        .find(|f| f["label"] == "续费")
+        .expect("应有续费事实");
+    assert_eq!(renewal["value"], "$12.50 / 月付", "续费文案由插件拼好");
+    let expiry = facts
+        .iter()
+        .find(|f| f["label"] == "到期")
+        .expect("应有到期事实");
+    assert_eq!(expiry["value"], in10);
+
+    // 免费机器：价格列写多少都不作数，文案是「免费」。
+    let free = out["nodes"]["2"].as_array().unwrap();
+    let renewal = free[0]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["label"] == "续费")
+        .unwrap();
+    assert_eq!(renewal["value"], "免费");
+
+    // 没有记录的节点（host 里有、插件记录里没有）不产生片段。
+    assert!(
+        out["nodes"].get("4").is_none(),
+        "没有财务记录的机器不应有片段"
+    );
+
+    // 卡片挂载点：角标带语气。10 天后到期不算临近（warn 的门槛是 7 天），过期算 danger。
+    let ctx = serde_json::json!({
+        "slot": "node.card",
+        "nodes": [{"id": 1, "name": "paid", "country": "US", "public": true}],
+    })
+    .to_string();
+    let out: serde_json::Value =
+        serde_json::from_str(&call_json(&mut store, &instance, "render_theme_slot", &ctx)).unwrap();
+    let badge = &out["nodes"]["1"][0];
+    assert_eq!(badge["type"], "badge");
+    assert_eq!(badge["text"], "10 天后到期");
+    assert_eq!(badge["tone"], "neutral");
+
+    let ctx = serde_json::json!({
+        "slot": "node.card",
+        "nodes": [{"id": 3, "name": "plain", "country": "GB", "public": true}],
+    })
+    .to_string();
+    let out: serde_json::Value =
+        serde_json::from_str(&call_json(&mut store, &instance, "render_theme_slot", &ctx)).unwrap();
+    let badge = &out["nodes"]["3"][0];
+    assert_eq!(badge["text"], "已过期 2 天");
+    assert_eq!(badge["tone"], "danger");
+
+    // 未知挂载点：不给任何片段，而不是给一份胡编的内容。
+    let ctx = serde_json::json!({
+        "slot": "node.unknown",
+        "nodes": [{"id": 1, "name": "paid", "country": "US", "public": true}],
+    })
+    .to_string();
+    let out: serde_json::Value =
+        serde_json::from_str(&call_json(&mut store, &instance, "render_theme_slot", &ctx)).unwrap();
+    assert!(
+        out["nodes"].as_object().unwrap().is_empty(),
+        "未知挂载点没有片段"
+    );
+}
+
+/// 挂载点不拉汇率：它是公开页的常驻读路径，一次网络往返会让访客等。
+#[test]
+fn theme_slot_does_not_fetch_fx() {
+    let engine = engine();
+    let wasm = build_wasm();
+    let host = Host::default();
+    declare_host_nodes(&host, &[(1, "paid")]);
+    let (mut store, instance) = instantiate(&engine, &wasm, host);
+    seed(
+        &store,
+        "node:1",
+        &node_record("paid", 12.5, "USD", "monthly", None),
+    );
+
+    let ctx = serde_json::json!({
+        "slot": "node.detail",
+        "nodes": [{"id": 1, "name": "paid", "country": "US", "public": true}],
+    })
+    .to_string();
+    let _ = call_json(&mut store, &instance, "render_theme_slot", &ctx);
+    assert_eq!(http_calls(&store), 0, "挂载点不该发起 http 请求");
+}
+
+/// 主题挂载点的口径边界：插件在面板上不肯说的话，公开页也不替它说。
+#[test]
+fn theme_slot_keeps_its_business_rules_honest() {
+    let engine = engine();
+    let wasm = build_wasm();
+    let host = Host::default();
+    declare_host_nodes(&host, &[(1, "typo"), (2, "bad-date"), (3, "reused")]);
+    let (mut store, instance) = instantiate(&engine, &wasm, host);
+
+    // 周期拼错（面板会提醒「无法识别」）：不回落成「一次性」——那是一句它自己都
+    // 不肯说的话，会把按月付费的机器说成一次性付费。
+    seed(
+        &store,
+        "node:1",
+        &node_record("typo", 10.0, "USD", "montly", None),
+    );
+    // 到期日存坏：既不写成「永不到期」，也不给角标。
+    seed(
+        &store,
+        "node:2",
+        &node_record("bad-date", 20.0, "USD", "yearly", Some("2027-02-30")),
+    );
+    // 记录属于一台已被删掉的机器（宿主把 id 复用给了新机器）：一条都不给。
+    seed(
+        &store,
+        "node:3",
+        &node_record_owned("reused", 30.0, "USD", "monthly", None, 111),
+    );
+
+    let ctx = serde_json::json!({
+        "slot": "node.detail",
+        "nodes": [
+            {"id": 1, "name": "typo", "country": "US", "public": true},
+            {"id": 2, "name": "bad-date", "country": "US", "public": true},
+            {"id": 3, "name": "reused", "country": "US", "public": true, "created_at": 222},
+        ],
+    })
+    .to_string();
+    let out: serde_json::Value =
+        serde_json::from_str(&call_json(&mut store, &instance, "render_theme_slot", &ctx)).unwrap();
+
+    let facts = out["nodes"]["1"][0]["items"].as_array().unwrap();
+    assert_eq!(
+        facts.iter().find(|f| f["label"] == "续费").unwrap()["value"],
+        "$10.00",
+        "认不出的周期只给金额，不给周期标签"
+    );
+
+    let facts = out["nodes"]["2"][0]["items"].as_array().unwrap();
+    assert_eq!(
+        facts.iter().find(|f| f["label"] == "续费").unwrap()["value"],
+        "$20.00 / 年付"
+    );
+    assert!(
+        facts.iter().all(|f| f["label"] != "到期"),
+        "到期日存坏时不写到期事实：写成「永不到期」是谎报"
+    );
+
+    assert!(
+        out["nodes"].get("3").is_none(),
+        "记录身份与当前机器对不上时，不能把上一台机器的价格挂过来"
+    );
+
+    // 卡片槽位：存坏的到期日不给角标；身份不符的节点也不给。
+    let ctx = serde_json::json!({
+        "slot": "node.card",
+        "nodes": [
+            {"id": 2, "name": "bad-date", "country": "US", "public": true},
+            {"id": 3, "name": "reused", "country": "US", "public": true, "created_at": 222},
+        ],
+    })
+    .to_string();
+    let out: serde_json::Value =
+        serde_json::from_str(&call_json(&mut store, &instance, "render_theme_slot", &ctx)).unwrap();
+    assert!(
+        out["nodes"].as_object().unwrap().is_empty(),
+        "存坏的到期日与身份不符的记录都不产生角标: {out}"
+    );
+}
+
+/// 角标的语气档位与面板的提醒窗口同源：把阈值配成 14 天，第 10 天就该是 warn。
+#[test]
+fn theme_slot_badge_follows_the_configured_reminder_window() {
+    let engine = engine();
+    let wasm = build_wasm();
+    let host = Host::default();
+    declare_host_nodes(&host, &[(1, "edge-1")]);
+    let (mut store, instance) = instantiate(&engine, &wasm, host);
+    seed_kv(&store, "threshold_days", "14");
+    let in10 = (today() + chrono::Duration::days(10)).to_string();
+    seed(
+        &store,
+        "node:1",
+        &node_record("edge-1", 10.0, "USD", "monthly", Some(&in10)),
+    );
+
+    let ctx = serde_json::json!({
+        "slot": "node.card",
+        "nodes": [{"id": 1, "name": "edge-1", "country": "US", "public": true}],
+    })
+    .to_string();
+    let out: serde_json::Value =
+        serde_json::from_str(&call_json(&mut store, &instance, "render_theme_slot", &ctx)).unwrap();
+    assert_eq!(out["nodes"]["1"][0]["text"], "10 天后到期");
+    assert_eq!(
+        out["nodes"]["1"][0]["tone"], "warn",
+        "阈值改成 14 天后，10 天已是窗口内"
+    );
+}
+
+/// 卡片槽位一次把全部可见节点塞进上下文：每节点单独分配一块读缓冲会在节点多时
+/// 撞穿钩子预算，宿主把整个插件响应丢掉，所有机器一起失去角标。这条按生产预算
+/// 跑五百台机器，钉住那条悬崖。
+#[test]
+fn card_slot_fits_the_production_fuel_budget_at_fleet_scale() {
+    /// 见 `page_renders_within_the_production_fuel_budget`：宿主
+    /// `plugin.hook_fuel_limit` 的默认值，跨仓手抄常量。
+    const PROD_HOOK_FUEL: u64 = 20_000_000;
+    let engine = engine();
+    let wasm = build_wasm();
+    let host = Host::default();
+    let nodes_spec: Vec<(i64, String)> = (1..=500).map(|i| (i, format!("edge-{i}"))).collect();
+    for (id, name) in &nodes_spec {
+        host.nodes.lock().unwrap().push((*id, name.clone(), false));
+    }
+    let (mut store, instance) = instantiate(&engine, &wasm, host);
+    store.set_fuel(PROD_HOOK_FUEL).unwrap();
+    let in10 = (today() + chrono::Duration::days(10)).to_string();
+    for (id, name) in &nodes_spec {
+        seed(
+            &store,
+            &format!("node:{id}"),
+            &node_record(name, 10.0, "USD", "monthly", Some(&in10)),
+        );
+    }
+
+    let ctx = serde_json::json!({
+        "slot": "node.card",
+        "nodes": nodes_spec
+            .iter()
+            .map(|(id, name)| serde_json::json!({"id": id, "name": name, "country": "US", "public": true}))
+            .collect::<Vec<_>>(),
+    })
+    .to_string();
+    // 撞穿预算就是 trap：call_json 会 panic，这条断言先炸。
+    let out: serde_json::Value =
+        serde_json::from_str(&call_json(&mut store, &instance, "render_theme_slot", &ctx)).unwrap();
+    assert_eq!(
+        out["nodes"].as_object().unwrap().len(),
+        500,
+        "五百台机器全部要有角标"
+    );
+}
